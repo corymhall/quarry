@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -17,6 +19,7 @@ type sessionScope struct {
 	normCWD          string
 	normCWDTree      string
 	commonDir        string
+	remoteURLs       map[string]bool
 	reportUnresolved bool
 	identities       map[string]gitIdentity
 }
@@ -47,7 +50,12 @@ func newSessionScope(ctx context.Context, filter ListFilter) (*sessionScope, err
 		if err != nil {
 			return nil, fmt.Errorf("resolve repository %q: %w", repo, err)
 		}
+		remotes, err := gitRemoteURLs(ctx, repo)
+		if err != nil {
+			return nil, err
+		}
 		scope.commonDir = common
+		scope.remoteURLs = remotes
 	}
 	return scope, nil
 }
@@ -65,30 +73,100 @@ func (scope *sessionScope) matches(ctx context.Context, header SessionHeader) (b
 	if scope.filter.Repository == "" {
 		return true, nil
 	}
-	return scope.repositoryMatches(ctx, header.CWD)
+	return scope.repositoryMatches(ctx, header)
 }
 
-func (scope *sessionScope) repositoryMatches(ctx context.Context, cwd string) (bool, error) {
-	identity, ok := scope.identities[cwd]
-	if !ok {
-		identity.commonDir, identity.err = gitCommonDir(ctx, cwd)
-		scope.identities[cwd] = identity
-	}
+func (scope *sessionScope) repositoryMatches(ctx context.Context, header SessionHeader) (bool, error) {
+	cwd := header.CWD
+	identity := scope.lookupGitIdentity(ctx, cwd)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	// Path selection needs Git evidence, never an inferred worktree path.
 	if scope.commonDir != "" {
-		if identity.err != nil && scope.reportUnresolved {
-			return false, identity.err
-		}
-		return identity.commonDir == scope.commonDir, nil
+		return scope.matchByPath(identity, header.RepoURL)
 	}
 	name := repositoryFromCWD(cwd)
 	if identity.commonDir != "" {
 		name = gitRepositoryName(identity.commonDir)
+	} else if !errors.Is(identity.err, errNotGitRepository) && header.RepoURL != "" {
+		if norm := normalizeGitRemoteURL(header.RepoURL); norm != "" {
+			name = path.Base(norm)
+		}
 	}
 	return strings.EqualFold(name, scope.filter.Repository), nil
+}
+
+// lookupGitIdentity caches Git common-dir resolution for both existing paths
+// and shared ancestors of deleted nested worktrees.
+func (scope *sessionScope) lookupGitIdentity(ctx context.Context, directory string) gitIdentity {
+	if identity, ok := scope.identities[directory]; ok {
+		return identity
+	}
+	if directory == "" {
+		identity := gitIdentity{err: errors.New("session working directory is empty")}
+		scope.identities[directory] = identity
+		return identity
+	}
+	if _, err := os.Stat(directory); errors.Is(err, os.ErrNotExist) {
+		identity := scope.resolveMissingDirectory(ctx, directory)
+		scope.identities[directory] = identity
+		return identity
+	}
+	common, err := gitCommonDir(ctx, directory)
+	identity := gitIdentity{commonDir: common, err: err}
+	scope.identities[directory] = identity
+	return identity
+}
+
+func (scope *sessionScope) resolveMissingDirectory(ctx context.Context, directory string) gitIdentity {
+	if ancestor := nearestExistingDir(directory); ancestor != "" {
+		ancestorIdentity, ok := scope.identities[ancestor]
+		if !ok {
+			ancestorIdentity.commonDir, ancestorIdentity.err = gitCommonDir(ctx, ancestor)
+			scope.identities[ancestor] = ancestorIdentity
+		}
+		if ctx.Err() != nil {
+			return gitIdentity{err: ctx.Err()}
+		}
+		if ancestorIdentity.err == nil && ancestorIdentity.commonDir != "" {
+			return ancestorIdentity
+		}
+	}
+	// If the nearest existing ancestor is not a Git repository, keep membership
+	// unresolved rather than falsely marking a deleted directory non-repository.
+	return gitIdentity{err: fmt.Errorf("working directory %q does not exist", directory)}
+}
+
+func (scope *sessionScope) matchByPath(identity gitIdentity, repoURL string) (bool, error) {
+	if identity.commonDir != "" {
+		return identity.commonDir == scope.commonDir, nil
+	}
+	// When the saved working directory is gone, fall back to a recorded remote
+	// URL (such as Codex's git.repository_url) if the target repo has remotes.
+	if !errors.Is(identity.err, errNotGitRepository) && repoURL != "" && len(scope.remoteURLs) > 0 {
+		if norm := normalizeGitRemoteURL(repoURL); norm != "" {
+			return scope.remoteURLs[norm], nil
+		}
+	}
+	if identity.err != nil && scope.reportUnresolved {
+		return false, identity.err
+	}
+	return false, nil
+}
+
+func nearestExistingDir(directory string) string {
+	current := filepath.Clean(directory)
+	for {
+		parent := filepath.Dir(current)
+		if parent == current {
+			return ""
+		}
+		current = parent
+		info, err := os.Stat(current)
+		if err == nil && info.IsDir() {
+			return current
+		}
+	}
 }
 
 func gitRepositoryName(common string) string {
@@ -99,22 +177,19 @@ func gitRepositoryName(common string) string {
 	return strings.TrimSuffix(name, ".git")
 }
 
-func normalizedDirectory(path string) string {
-	if path == "" {
+func normalizedDirectory(dir string) string {
+	if dir == "" {
 		return ""
 	}
-	absolute, err := filepath.Abs(path)
+	absolute, err := filepath.Abs(dir)
 	if err != nil {
-		return filepath.Clean(path)
+		return filepath.Clean(dir)
 	}
 	return absolute
 }
 
-func gitCommonDir(ctx context.Context, directory string) (string, error) {
-	if directory == "" {
-		return "", errors.New("session working directory is empty")
-	}
-	command := exec.CommandContext(ctx, "git", "-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir") //nolint:gosec // Fixed read-only Git command; directory is a separate argument.
+func sanitizedGitEnv() []string {
+	env := make([]string, 0, len(os.Environ())+1)
 	// Caller Git location overrides must not change the saved session's identity.
 	for _, value := range os.Environ() {
 		key, _, _ := strings.Cut(value, "=")
@@ -122,12 +197,18 @@ func gitCommonDir(ctx context.Context, directory string) (string, error) {
 		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "LC_ALL":
 			continue
 		}
-		command.Env = append(command.Env, value)
+		env = append(env, value)
 	}
-	// Git uses exit code 128 for both non-repositories and access failures.
-	// Fix the locale to recognize only the normal exclusion; keep all other
-	// failures as unresolved identity rather than guessing membership.
-	command.Env = append(command.Env, "LC_ALL=C")
+	// Fix the locale so Git's non-repository message is stable across locales.
+	return append(env, "LC_ALL=C")
+}
+
+func gitCommonDir(ctx context.Context, directory string) (string, error) {
+	if directory == "" {
+		return "", errors.New("session working directory is empty")
+	}
+	command := exec.CommandContext(ctx, "git", "-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir") //nolint:gosec // Fixed read-only Git command; directory is a separate argument.
+	command.Env = sanitizedGitEnv()
 	output, err := command.Output()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
@@ -147,6 +228,64 @@ func gitCommonDir(ctx context.Context, directory string) (string, error) {
 		return "", fmt.Errorf("resolve Git common directory: %w", err)
 	}
 	return normalizedDirectory(canonical), nil
+}
+
+func gitRemoteURLs(ctx context.Context, directory string) (map[string]bool, error) {
+	command := exec.CommandContext(ctx, "git", "-C", directory, "config", "--get-regexp", `^remote\..*\.url$`) //nolint:gosec // Fixed read-only Git command; directory is a separate argument.
+	command.Env = sanitizedGitEnv()
+	output, err := command.Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, nil
+	}
+	urls := make(map[string]bool)
+	for line := range strings.SplitSeq(string(output), "\n") {
+		_, raw, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			continue
+		}
+		if norm := normalizeGitRemoteURL(raw); norm != "" {
+			urls[norm] = true
+		}
+	}
+	return urls, nil
+}
+
+// normalizeGitRemoteURL canonicalizes HTTPS, SSH, and SCP-style Git remote URLs
+// (for example git@github.com:org/repo.git and https://github.com/org/repo.git)
+// into a lowercase host/path form for equality checks.
+func normalizeGitRemoteURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var host, repoPath string
+	if strings.Contains(trimmed, "://") {
+		parsed, err := url.Parse(trimmed)
+		if err != nil || parsed.Hostname() == "" {
+			return ""
+		}
+		host = parsed.Hostname()
+		repoPath = parsed.Path
+	} else if left, right, ok := strings.Cut(trimmed, ":"); ok && len(left) > 1 && !strings.Contains(left, "/") {
+		if _, afterAt, hasAt := strings.Cut(left, "@"); hasAt {
+			host = afterAt
+		} else {
+			host = left
+		}
+		repoPath = right
+	} else {
+		return ""
+	}
+	repoPath = strings.Trim(repoPath, "/")
+	repoPath = strings.TrimSuffix(repoPath, ".git")
+	repoPath = strings.TrimRight(repoPath, "/")
+	if host == "" || repoPath == "" {
+		return ""
+	}
+	return strings.ToLower(host + "/" + repoPath)
 }
 
 // SkippedFile identifies an exclusion or a session inspection failure.

@@ -37,6 +37,7 @@ type SessionHeader struct {
 	ID             string
 	Agent          string
 	CWD            string
+	RepoURL        string
 	Name           string
 	StartedAt      string
 	ParentSession  string

@@ -146,3 +146,115 @@ func TestDirectoryTreeDoesNotMatchSiblingPrefix(t *testing.T) {
 		}
 	}
 }
+
+// TestRepositoryScopeRecoversDeletedNestedWorktrees checks ancestor lookup.
+func TestRepositoryScopeRecoversDeletedNestedWorktrees(t *testing.T) {
+	main, nested, _ := scopeRepositories(t)
+	corpus := t.TempDir()
+	writeScopedFixture(t, corpus, "live", main)
+	writeScopedFixture(t, corpus, "deleted-nested", nested)
+	writeScopedFixture(t, corpus, "deleted-subdir", filepath.Join(main, ".worktrees", "gone", "pkg"))
+
+	runScopeGit(t, main, "worktree", "remove", "--force", nested)
+	if err := os.RemoveAll(filepath.Join(main, ".worktrees")); err != nil {
+		t.Fatal(err)
+	}
+
+	catalog := NewCatalog(NewPiAdapter(corpus))
+	summaries, err := catalog.List(t.Context(), ListFilter{Repository: main})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, len(summaries))
+	for _, summary := range summaries {
+		ids = append(ids, summary.ID)
+	}
+	want := []string{"deleted-nested", "deleted-subdir", "live"}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("IDs = %v, want %v", ids, want)
+	}
+
+	searched, err := catalog.SearchAcross(t.Context(), ListFilter{Repository: main}, SearchOptions{Query: "session", Limit: 20, ExcerptChars: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if searched.Scope.SessionsSearched != 3 || searched.Scope.UnresolvedRepository != 0 {
+		t.Fatalf("scope = %#v", searched.Scope)
+	}
+}
+
+// TestRepositoryScopeRemoteURLFallback checks Codex remote URL matching when
+// the saved working directory no longer exists on disk.
+func TestRepositoryScopeRemoteURLFallback(t *testing.T) {
+	main, _, _ := scopeRepositories(t)
+	runScopeGit(t, main, "remote", "add", "origin", "git@github.com:org/Toolkit.git")
+
+	otherClone := filepath.Join(t.TempDir(), "other-clone")
+	if err := os.Mkdir(otherClone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runScopeGit(t, otherClone, "init", "--quiet")
+	runScopeGit(t, otherClone, "remote", "add", "origin", "https://github.com/org/toolkit.git")
+
+	codexDir := t.TempDir()
+	sessionsDir := filepath.Join(codexDir, "sessions")
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeCodexRemoteFixture(t, filepath.Join(sessionsDir, "match.jsonl"), "codex-match", filepath.Join(t.TempDir(), "deleted-external"), "https://github.com/org/toolkit.git")
+	writeCodexRemoteFixture(t, filepath.Join(sessionsDir, "other.jsonl"), "codex-other", filepath.Join(t.TempDir(), "deleted-other"), "https://github.com/org/different.git")
+	writeCodexRemoteFixture(t, filepath.Join(sessionsDir, "clone.jsonl"), "codex-clone", otherClone, "https://github.com/org/toolkit.git")
+
+	catalog := NewCatalog(NewCodexAdapter(codexDir))
+	result, err := catalog.SearchAcross(t.Context(), ListFilter{Repository: main}, SearchOptions{Query: "needle", Limit: 10, ExcerptChars: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Scope.SessionsSearched != 1 || result.Scope.UnresolvedRepository != 0 || len(result.Matches) != 1 || result.Matches[0].SessionID != "codex-match" {
+		t.Fatalf("result = %#v", result)
+	}
+
+	// Repo-name mode should also resolve deleted sessions via recorded remote URL.
+	byName, err := catalog.List(t.Context(), ListFilter{Repository: "toolkit"})
+	if err != nil || len(byName) != 1 || byName[0].ID != "codex-match" {
+		t.Fatalf("byName = %#v, %v", byName, err)
+	}
+}
+
+func writeCodexRemoteFixture(t *testing.T, path, id, cwd, repoURL string) {
+	t.Helper()
+	meta, err := json.Marshal(map[string]any{
+		"type":      "session_meta",
+		"timestamp": "2026-10-16T12:00:00Z",
+		"payload": map[string]any{
+			"id":  id,
+			"cwd": cwd,
+			"git": map[string]any{"repository_url": repoURL},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := `{"type":"response_item","timestamp":"2026-10-16T12:00:01Z","payload":{"type":"message","role":"user","content":"needle"}}`
+	writeFormatFile(t, path, string(meta)+"\n"+msg+"\n")
+}
+
+// TestNormalizeGitRemoteURL checks SSH, SCP, and HTTPS canonicalization.
+func TestNormalizeGitRemoteURL(t *testing.T) {
+	for _, tc := range []struct {
+		raw, want string
+	}{
+		{"https://github.com/Org/Repo.git", "github.com/org/repo"},
+		{"https://github.com/Org/Repo.git/", "github.com/org/repo"},
+		{"http://github.com/org/repo/", "github.com/org/repo"},
+		{"ssh://git@github.com:22/org/repo.git", "github.com/org/repo"},
+		{"git@github.com:org/repo.git", "github.com/org/repo"},
+		{"C:\\work\\repo", ""},
+		{"/local/path/repo", ""},
+		{"", ""},
+	} {
+		if got := normalizeGitRemoteURL(tc.raw); got != tc.want {
+			t.Fatalf("normalizeGitRemoteURL(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}

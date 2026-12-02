@@ -127,7 +127,10 @@ type codexPayload struct {
 	Usage         codexUsage      `json:"usage"`
 	ResponseID    string          `json:"response_id"`
 	NumTurns      int             `json:"num_turns"`
-	Info          *struct {
+	Git           *struct {
+		RepositoryURL string `json:"repository_url"`
+	} `json:"git"`
+	Info *struct {
 		LastTokenUsage codexUsage `json:"last_token_usage"`
 	} `json:"info"`
 }
@@ -166,10 +169,15 @@ func codexHeaderFromPayload(record codexRecord, meta codexPayload) (SessionHeade
 	if record.Type != "session_meta" || meta.ID == "" {
 		return SessionHeader{}, errors.New("first entry is not a Codex session header")
 	}
+	repoURL := ""
+	if meta.Git != nil {
+		repoURL = meta.Git.RepositoryURL
+	}
 	return SessionHeader{
 		ID:        meta.ID,
 		Agent:     codexAgent,
 		CWD:       meta.CWD,
+		RepoURL:   repoURL,
 		StartedAt: record.Timestamp,
 	}, nil
 }
