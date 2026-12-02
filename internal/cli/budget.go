@@ -45,15 +45,56 @@ func writeBoundedResponse(output io.Writer, limit int, render func(io.Writer) er
 	}
 }
 
-func halfText(text string) string {
-	return string([]rune(text)[:utf8.RuneCountInString(text)/2])
+// writeBoundedPrefix writes the largest prefix count in [0, total] whose
+// rendered output fits within limit bytes, using binary search in O(log N)
+// renders. It returns an error without writing if even count 0 exceeds limit.
+func writeBoundedPrefix(output io.Writer, limit, total int, render func(io.Writer, int) error) error {
+	if limit < minOutputBytes {
+		return errors.New("--max-output-bytes must be at least 512")
+	}
+	var buffer bytes.Buffer
+	if err := render(&buffer, total); err != nil {
+		return err
+	}
+	if buffer.Len() <= limit {
+		_, err := output.Write(buffer.Bytes())
+		return err
+	}
+	low, high := 0, total-1
+	best := -1
+	var bestBytes []byte
+	for low <= high {
+		mid := low + (high-low)/2
+		buffer.Reset()
+		if err := render(&buffer, mid); err != nil {
+			return err
+		}
+		if buffer.Len() <= limit {
+			best = mid
+			bestBytes = append(bestBytes[:0], buffer.Bytes()...)
+			low = mid + 1
+		} else {
+			high = mid - 1
+		}
+	}
+	if best < 0 {
+		return errors.New("response metadata exceeds --max-output-bytes; increase the limit")
+	}
+	_, err := output.Write(bestBytes)
+	return err
 }
 
-// shrinkCount returns the reduced slice length: drops half for large slices to
-// keep re-renders O(log N), and steps by 1 for small slices to preserve detail.
-func shrinkCount(length int) int {
-	if length > 8 {
-		return length / 2
+func renderFits(limit int, render func(io.Writer) error) ([]byte, bool, error) {
+	var buffer bytes.Buffer
+	if err := render(&buffer); err != nil {
+		return nil, false, err
 	}
-	return length - 1
+	if buffer.Len() <= limit {
+		return buffer.Bytes(), true, nil
+	}
+	return nil, false, nil
+}
+
+func halfText(text string) string {
+	return string([]rune(text)[:utf8.RuneCountInString(text)/2])
 }

@@ -222,24 +222,49 @@ func applyToolOutputPolicy(call *session.Call, options showOptions) {
 }
 
 func writeBoundedIndex(output io.Writer, options showOptions, detail *session.Detail) error {
-	selected := *detail
-	omitted := 0
-	return writeBoundedResponse(output, options.MaxOutputBytes, func(out io.Writer) error {
-		return writeIndex(out, options.Format, &selected, omitted)
-	}, func() bool {
-		if len(selected.Turns) == 0 {
-			return false
-		}
-		keep := len(selected.Turns) / 2
-		omitted += len(selected.Turns) - keep
-		selected.Turns = selected.Turns[:keep]
-		return true
+	allTurns := detail.Turns
+	return writeBoundedPrefix(output, options.MaxOutputBytes, len(allTurns), func(out io.Writer, keep int) error {
+		selected := *detail
+		selected.Turns = allTurns[:keep]
+		return writeIndex(out, options.Format, &selected, len(allTurns)-keep)
 	})
 }
 
 func writeBoundedTurn(output io.Writer, options showOptions, selected sessionTurnOutput) error {
+	if options.MaxOutputBytes < minOutputBytes {
+		return errors.New("--max-output-bytes must be at least 512")
+	}
 	selected.Turn.Assistants = append([]session.Message(nil), selected.Turn.Assistants...)
 	selected.Turn.ToolCalls = append([]session.Call(nil), selected.Turn.ToolCalls...)
+	if data, fits, err := renderFits(options.MaxOutputBytes, func(out io.Writer) error {
+		return writeTurn(out, options.Format, selected)
+	}); err != nil {
+		return err
+	} else if fits {
+		_, err = output.Write(data)
+		return err
+	}
+	if len(selected.Turn.ToolCalls) > 0 {
+		allCalls := selected.Turn.ToolCalls
+		noCalls := selected
+		noCalls.Turn.ToolCalls = nil
+		noCalls.OmittedToolCalls += len(allCalls)
+		noCalls.Truncated = true
+		if _, fits, err := renderFits(options.MaxOutputBytes, func(out io.Writer) error {
+			return writeTurn(out, options.Format, noCalls)
+		}); err != nil {
+			return err
+		} else if fits {
+			return writeBoundedPrefix(output, options.MaxOutputBytes, len(allCalls), func(out io.Writer, keep int) error {
+				candidate := selected
+				candidate.Turn.ToolCalls = allCalls[:keep]
+				candidate.OmittedToolCalls += len(allCalls) - keep
+				candidate.Truncated = candidate.Truncated || keep < len(allCalls)
+				return writeTurn(out, options.Format, candidate)
+			})
+		}
+		selected = noCalls
+	}
 	return writeBoundedResponse(output, options.MaxOutputBytes, func(out io.Writer) error {
 		return writeTurn(out, options.Format, selected)
 	}, func() bool { return shrinkTurn(&selected) })
@@ -248,12 +273,6 @@ func writeBoundedTurn(output io.Writer, options showOptions, selected sessionTur
 func shrinkTurn(selected *sessionTurnOutput) bool {
 	selected.Truncated = true
 	turn := &selected.Turn
-	if len(turn.ToolCalls) > 0 {
-		keep := shrinkCount(len(turn.ToolCalls))
-		selected.OmittedToolCalls += len(turn.ToolCalls) - keep
-		turn.ToolCalls = turn.ToolCalls[:keep]
-		return true
-	}
 	if len(turn.Assistants) > 1 {
 		selected.OmittedAssistantMessages++
 		turn.Assistants = turn.Assistants[1:]

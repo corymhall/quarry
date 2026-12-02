@@ -149,8 +149,73 @@ func TestTextSummaryPreservesUTF8(t *testing.T) {
 // TestCodexUsageClampsNegativeInput checks malformed cached > input tokens.
 func TestCodexUsageClampsNegativeInput(t *testing.T) {
 	normalized := (codexUsage{Input: 10, Cached: 25, Output: 5, Total: 30}).normalized()
-	if normalized.Input != 0 || normalized.CacheRead != 25 {
+	if normalized.Input != 0 || normalized.CacheRead != 10 {
 		t.Fatalf("normalized = %+v", normalized)
+	}
+	var total Usage
+	total.Add(normalized)
+	if total.ContextTokens != 10 {
+		t.Fatalf("ContextTokens = %d, want 10", total.ContextTokens)
+	}
+}
+
+// TestToolArgumentsCompactWithoutHTMLEscaping checks whitespace and & handling.
+func TestToolArgumentsCompactWithoutHTMLEscaping(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	records := []string{
+		`{"type":"session_meta","timestamp":"2026-10-16T12:00:00Z","payload":{"id":"arg-test"}}`,
+		`{"type":"response_item","timestamp":"2026-10-16T12:00:01Z","payload":{"type":"message","role":"user","content":"run"}}`,
+		`{"type":"response_item","timestamp":"2026-10-16T12:00:02Z","payload":{"type":"function_call","call_id":"c1","name":"shell","arguments":"{\n  \"cmd\": \"echo a && echo b\"\n}"}}`,
+	}
+	writeFormatFile(t, path, strings.Join(records, "\n")+"\n")
+	catalog := NewCatalog(NewCodexAdapter(""))
+	detail, err := catalog.Get(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(detail.Turns[0].ToolCalls[0].Arguments)
+	want := `{"cmd":"echo a && echo b"}`
+	if got != want {
+		t.Fatalf("arguments = %q, want %q", got, want)
+	}
+	found, err := catalog.Search(t.Context(), path, SearchOptions{Query: "a && echo", Field: "tool-arguments", Limit: 5, ExcerptChars: 80})
+	if err != nil || len(found.Matches) != 1 {
+		t.Fatalf("search = %+v, %v", found, err)
+	}
+}
+
+// TestEmptyUserTurnPreservesAssistantEvidence checks image-only user turns.
+func TestEmptyUserTurnPreservesAssistantEvidence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "image-only.jsonl")
+	lines := []string{
+		`{"type":"session","version":3,"id":"img-session","timestamp":"2026-08-14T12:00:00Z","cwd":"/work/test"}`,
+		`{"type":"message","id":"u1","parentId":null,"timestamp":"2026-08-14T12:00:01Z","message":{"role":"user","content":[{"type":"image","data":"..."}]}}`,
+		`{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-08-14T12:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"I see the screenshot."},{"type":"toolCall","id":"c1","name":"read","arguments":{"path":"app.go"}}]}}`,
+		`{"type":"message","id":"r1","parentId":"a1","timestamp":"2026-08-14T12:00:03Z","message":{"role":"toolResult","toolCallId":"c1","content":"package main"}}`,
+	}
+	writeFormatFile(t, path, strings.Join(lines, "\n")+"\n")
+	catalog := NewCatalog(NewPiAdapter(dir))
+	detail, err := catalog.Get(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Turns) != 1 || len(detail.Turns[0].Assistants) != 1 || len(detail.Turns[0].ToolCalls) != 1 {
+		t.Fatalf("turns = %+v", detail.Turns)
+	}
+	if detail.Summary.Title != "pi session img-sess" {
+		t.Fatalf("title = %q", detail.Summary.Title)
+	}
+	for _, item := range detail.Items {
+		if item.Kind == "user" {
+			t.Fatalf("unexpected empty user item: %+v", item)
+		}
+		if item.Turn != 1 {
+			t.Fatalf("item turn = %d, want 1", item.Turn)
+		}
+	}
+	if len(detail.Items) != 3 {
+		t.Fatalf("items = %+v, want 3 (assistant, tool_arguments, tool_result)", detail.Items)
 	}
 }
 

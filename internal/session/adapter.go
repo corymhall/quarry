@@ -15,13 +15,16 @@ type AgentAdapter interface {
 }
 
 // SessionScan holds discovered entries and any scan-scoped resources (such as a
-// shared read-only database connection or lazily loaded title index).
+// shared read-only database connection or lazily loaded title index). Entries
+// returned by Entries are valid only until Close is called, and callers must
+// invoke Header and Read serially rather than concurrently.
 type SessionScan interface {
 	Entries() []SessionEntry
 	Close() error
 }
 
-// SessionEntry represents one discovered session within a SessionScan.
+// SessionEntry represents one discovered session within a SessionScan. Its
+// methods are bound to the owning scan's lifetime and must be called serially.
 type SessionEntry interface {
 	Reference() string
 	Header() (SessionHeader, error)

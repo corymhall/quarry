@@ -48,15 +48,13 @@ func newItemsCmd(catalog *session.Catalog) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("list session items: %w", err)
 			}
-			if err := writeBoundedResponse(command.OutOrStdout(), options.MaxOutputBytes, func(out io.Writer) error {
-				return writeItems(out, options.Format, result)
-			}, func() bool {
-				if len(result.Items) == 0 {
-					return false
-				}
-				result.Items = result.Items[:shrinkCount(len(result.Items))]
-				result.Truncated = true
-				return true
+			allItems := result.Items
+			wasTruncated := result.Truncated
+			if err := writeBoundedPrefix(command.OutOrStdout(), options.MaxOutputBytes, len(allItems), func(out io.Writer, keep int) error {
+				candidate := result
+				candidate.Items = allItems[:keep]
+				candidate.Truncated = wasTruncated || keep < len(allItems)
+				return writeItems(out, options.Format, candidate)
 			}); err != nil {
 				return fmt.Errorf("list session items: %w", err)
 			}

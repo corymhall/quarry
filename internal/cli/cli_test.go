@@ -124,27 +124,31 @@ func TestSearchValidationAndExecution(t *testing.T) {
 	}
 	catalog := session.NewCatalog(session.NewPiAdapter(dir))
 
-	for _, args := range [][]string{
-		{"search"},
-		{"search", "abc"},
-		{"search", "abc", "--query", ""},
-		{"search", "abc", "extra", "--query", "x"},
-		{"search", "abc", "--query", "x", "--limit", "0"},
-		{"search", "abc", "--query", "x", "--excerpt-chars", "0"},
-		{"search", "abc", "--query", "x", "--max-output-bytes", "511"},
-		{"search", "abc", "--query", "x", "--format", "yaml"},
-		{"search", "abc", "--query", "x", "--field", "thinking"},
-		{"search", "abc", "--query", "x", "--turn", "0"},
-		{"search", "abc", "--query", "x", "--from-turn", "3", "--to-turn", "2"},
-		{"search", "abc", "--query", "x", "--turn", "1", "--to-turn", "2"},
-		{"search", "abc", "--query", "x", "--repo", "toolkit"},
-		{"search", "abc", "--query", "x", "--agent", "pi"},
-		{"search", "abc", "--query", "x", "--named"},
-		{"search", "--query", "x", "--since", "bad"},
-		{"search", "--query", "x", "--since", "2026-09-01T00:00:00Z", "--until", "2026-08-01T00:00:00Z"},
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"search"}, want: `required flag(s) "query" not set`},
+		{args: []string{"search", path}, want: `required flag(s) "query" not set`},
+		{args: []string{"search", path, "--query", ""}, want: "query must not be empty"},
+		{args: []string{"search", path, "extra", "--query", "x"}, want: "accepts at most 1 arg"},
+		{args: []string{"search", path, "--query", "x", "--limit", "0"}, want: "search limits must be greater than zero"},
+		{args: []string{"search", path, "--query", "x", "--excerpt-chars", "0"}, want: "search limits must be greater than zero"},
+		{args: []string{"search", path, "--query", "x", "--max-output-bytes", "511"}, want: "--max-output-bytes must be at least 512"},
+		{args: []string{"search", path, "--query", "x", "--format", "yaml"}, want: "--format must be text or json"},
+		{args: []string{"search", path, "--query", "x", "--field", "thinking"}, want: "unknown item field"},
+		{args: []string{"search", path, "--query", "x", "--turn", "0"}, want: "--turn must be greater than zero"},
+		{args: []string{"search", path, "--query", "x", "--from-turn", "3", "--to-turn", "2"}, want: "from-turn must not exceed to-turn"},
+		{args: []string{"search", path, "--query", "x", "--turn", "1", "--to-turn", "2"}, want: "none of the others can be"},
+		{args: []string{"search", path, "--query", "x", "--repo", "toolkit"}, want: "--repo cannot be combined with a session reference"},
+		{args: []string{"search", path, "--query", "x", "--agent", "pi"}, want: "--agent cannot be combined with a session reference"},
+		{args: []string{"search", path, "--query", "x", "--named"}, want: "--named cannot be combined with a session reference"},
+		{args: []string{"search", "--query", "x", "--since", "bad"}, want: "parse --since"},
+		{args: []string{"search", "--query", "x", "--since", "2026-09-01T00:00:00Z", "--until", "2026-08-01T00:00:00Z"}, want: "--since must not be after --until"},
 	} {
-		if _, err := executeCLI(t, catalog, args...); err == nil {
-			t.Fatalf("accepted invalid args %v", args)
+		_, err := executeCLI(t, catalog, tc.args...)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("args %v: error = %v, want containing %q", tc.args, err, tc.want)
 		}
 	}
 
@@ -204,27 +208,31 @@ func TestItemsAndReadRoundTrip(t *testing.T) {
 		t.Fatalf("read = %#v", read)
 	}
 
-	for _, args := range [][]string{
-		{"items"},
-		{"items", "abc", "--turn", "0"},
-		{"items", "abc", "--turn", "1", "--from-turn", "1"},
-		{"items", "abc", "--from-turn", "3", "--to-turn", "2"},
-		{"items", "abc", "--field", "unknown"},
-		{"items", "abc", "--limit", "0"},
-		{"items", "abc", "--preview-chars", "0"},
-		{"items", "abc", "--max-output-bytes", "511"},
-		{"items", "abc", "--format", "yaml"},
-		{"read"},
-		{"read", "abc"},
-		{"read", "abc", "--item", "x", "--entry", "y"},
-		{"read", "abc", "--item", "x", "--field", "text"},
-		{"read", "abc", "--entry", "x", "--offset-chars", "-1"},
-		{"read", "abc", "--entry", "x", "--limit-chars", "0"},
-		{"read", "abc", "--entry", "x", "--max-output-bytes", "511"},
-		{"read", "abc", "--call", "x"},
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"items"}, want: "accepts 1 arg"},
+		{args: []string{"items", path, "--turn", "0"}, want: "--turn must be greater than zero"},
+		{args: []string{"items", path, "--turn", "1", "--from-turn", "1"}, want: "none of the others can be"},
+		{args: []string{"items", path, "--from-turn", "3", "--to-turn", "2"}, want: "from-turn must not exceed to-turn"},
+		{args: []string{"items", path, "--field", "unknown"}, want: "unknown item field"},
+		{args: []string{"items", path, "--limit", "0"}, want: "item limits must be greater than zero"},
+		{args: []string{"items", path, "--preview-chars", "0"}, want: "item limits must be greater than zero"},
+		{args: []string{"items", path, "--max-output-bytes", "511"}, want: "--max-output-bytes must be at least 512"},
+		{args: []string{"items", path, "--format", "yaml"}, want: "--format must be text or json"},
+		{args: []string{"read"}, want: "accepts 1 arg"},
+		{args: []string{"read", path}, want: "at least one of the flags"},
+		{args: []string{"read", path, "--item", "x", "--entry", "y"}, want: "none of the others can be"},
+		{args: []string{"read", path, "--item", "x", "--field", "text"}, want: "item reads do not accept a field"},
+		{args: []string{"read", path, "--entry", "u", "--offset-chars", "-1"}, want: "offset-chars must be nonnegative"},
+		{args: []string{"read", path, "--entry", "u", "--limit-chars", "0"}, want: "limit-chars must be positive"},
+		{args: []string{"read", path, "--entry", "u", "--max-output-bytes", "511"}, want: "--max-output-bytes must be at least 512"},
+		{args: []string{"read", path, "--call", "x"}, want: "call reads require field arguments or result"},
 	} {
-		if _, err := executeCLI(t, catalog, args...); err == nil {
-			t.Fatalf("accepted invalid args %v", args)
+		_, err := executeCLI(t, catalog, tc.args...)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("args %v: error = %v, want containing %q", tc.args, err, tc.want)
 		}
 	}
 }

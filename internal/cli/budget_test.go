@@ -97,6 +97,37 @@ func TestItemsBudget(t *testing.T) {
 	}
 }
 
+// TestBoundedPrefixKeepsMaxFittingMatches checks binary-search prefix sizing.
+func TestBoundedPrefixKeepsMaxFittingMatches(t *testing.T) {
+	matches := make([]session.SearchMatch, 10)
+	for index := range matches {
+		matches[index] = session.SearchMatch{
+			ItemID:  "item-" + string(rune('a'+index)),
+			Turn:    index + 1,
+			EntryID: "entry",
+			Field:   "user",
+			Excerpt: strings.Repeat("x", 80),
+		}
+	}
+	eight := session.SearchResult{SessionID: "s", ActiveLeafID: "leaf", Matches: matches[:8], Truncated: true}
+	var eightBuf bytes.Buffer
+	if err := renderSearch(&eightBuf, searchOptions{Format: "json"}, eight); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	full := session.SearchResult{SessionID: "s", ActiveLeafID: "leaf", Matches: matches}
+	if err := writeSearch(&output, searchOptions{Format: "json", MaxOutputBytes: eightBuf.Len()}, full); err != nil {
+		t.Fatal(err)
+	}
+	var got session.SearchResult
+	if err := json.Unmarshal(output.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Truncated || len(got.Matches) != 8 {
+		t.Fatalf("matches = %d (truncated=%v), want 8", len(got.Matches), got.Truncated)
+	}
+}
+
 // TestResponseBudgetErrors checks metadata overflow and writer errors.
 func TestResponseBudgetErrors(t *testing.T) {
 	var output bytes.Buffer

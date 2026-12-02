@@ -121,6 +121,9 @@ func runSearch(ctx context.Context, catalog *session.Catalog, reference string, 
 }
 
 func writeSearch(output io.Writer, options searchOptions, result session.SearchResult) error {
+	if options.MaxOutputBytes < minOutputBytes {
+		return errors.New("--max-output-bytes must be at least 512")
+	}
 	if result.Scope != nil {
 		scope := *result.Scope
 		if !options.Diagnostics {
@@ -128,21 +131,45 @@ func writeSearch(output io.Writer, options searchOptions, result session.SearchR
 		}
 		result.Scope = &scope
 	}
-	return writeBoundedResponse(output, options.MaxOutputBytes, func(out io.Writer) error {
+	if data, fits, err := renderFits(options.MaxOutputBytes, func(out io.Writer) error {
 		return renderSearch(out, options, result)
-	}, func() bool {
-		if result.Scope != nil && len(result.Scope.SkippedFiles) > 0 {
-			keep := shrinkCount(len(result.Scope.SkippedFiles))
-			result.Scope.OmittedSkippedFiles += len(result.Scope.SkippedFiles) - keep
-			result.Scope.SkippedFiles = result.Scope.SkippedFiles[:keep]
-			return true
+	}); err != nil {
+		return err
+	} else if fits {
+		_, err = output.Write(data)
+		return err
+	}
+	if result.Scope != nil && len(result.Scope.SkippedFiles) > 0 {
+		allSkipped := result.Scope.SkippedFiles
+		baseOmitted := result.Scope.OmittedSkippedFiles
+		noSkipped := result
+		scope := *result.Scope
+		scope.SkippedFiles = nil
+		scope.OmittedSkippedFiles = baseOmitted + len(allSkipped)
+		noSkipped.Scope = &scope
+		if _, fits, err := renderFits(options.MaxOutputBytes, func(out io.Writer) error {
+			return renderSearch(out, options, noSkipped)
+		}); err != nil {
+			return err
+		} else if fits {
+			return writeBoundedPrefix(output, options.MaxOutputBytes, len(allSkipped), func(out io.Writer, keep int) error {
+				candidate := result
+				sc := *result.Scope
+				sc.SkippedFiles = allSkipped[:keep]
+				sc.OmittedSkippedFiles = baseOmitted + (len(allSkipped) - keep)
+				candidate.Scope = &sc
+				return renderSearch(out, options, candidate)
+			})
 		}
-		if len(result.Matches) == 0 {
-			return false
-		}
-		result.Matches = result.Matches[:shrinkCount(len(result.Matches))]
-		result.Truncated = true
-		return true
+		result = noSkipped
+	}
+	allMatches := result.Matches
+	wasTruncated := result.Truncated
+	return writeBoundedPrefix(output, options.MaxOutputBytes, len(allMatches), func(out io.Writer, keep int) error {
+		candidate := result
+		candidate.Matches = allMatches[:keep]
+		candidate.Truncated = wasTruncated || keep < len(allMatches)
+		return renderSearch(out, options, candidate)
 	})
 }
 

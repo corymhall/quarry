@@ -140,11 +140,13 @@ type codexUsage struct {
 }
 
 func (usage codexUsage) normalized() Usage {
+	input := max(0, usage.Input)
+	cached := min(max(0, usage.Cached), input)
 	return Usage{
-		Input:       max(0, usage.Input-usage.Cached),
-		CacheRead:   usage.Cached,
-		Output:      usage.Output,
-		TotalTokens: usage.Total,
+		Input:       input - cached,
+		CacheRead:   cached,
+		Output:      max(0, usage.Output),
+		TotalTokens: max(0, usage.Total),
 	}
 }
 

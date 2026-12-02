@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -151,9 +152,6 @@ func (builder *turnBuilder) add(event transcriptEvent) {
 }
 
 func (builder *turnBuilder) addUser(event transcriptEvent) {
-	if strings.TrimSpace(event.Text) == "" {
-		return
-	}
 	builder.turns = append(builder.turns, ConversationTurn{
 		Number: len(builder.turns) + 1,
 		User:   Message{EntryID: event.ID, Timestamp: event.Timestamp, Text: event.Text},
@@ -180,10 +178,7 @@ func (builder *turnBuilder) addAssistant(event transcriptEvent) {
 	}
 	turn.Usage.Add(event.Usage)
 	for _, call := range event.ToolCalls {
-		args := call.Arguments
-		if len(args) == 0 {
-			args = json.RawMessage(`{}`)
-		}
+		args := compactJSON(call.Arguments)
 		result := builder.results[call.ID]
 		turn.ToolCalls = append(turn.ToolCalls, Call{
 			ID:               call.ID,
@@ -216,11 +211,31 @@ func (builder *turnBuilder) finish() {
 	switch {
 	case builder.summary.Name != "":
 		builder.summary.Title = builder.summary.Name
-	case len(builder.turns) > 0:
-		builder.summary.Title = textSummary(builder.turns[0].User.Text, 120)
+	case firstUserText(builder.turns) != "":
+		builder.summary.Title = textSummary(firstUserText(builder.turns), 120)
 	default:
 		builder.summary.Title = builder.summary.Agent + " session " + shortID(builder.summary.ID)
 	}
+}
+
+func firstUserText(turns []ConversationTurn) string {
+	for _, turn := range turns {
+		if strings.TrimSpace(turn.User.Text) != "" {
+			return turn.User.Text
+		}
+	}
+	return ""
+}
+
+func compactJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	var buffer bytes.Buffer
+	if json.Compact(&buffer, raw) != nil {
+		return raw
+	}
+	return buffer.Bytes()
 }
 
 func buildHistoryItems(detail *Detail, positions map[string]int) []Item {
@@ -232,7 +247,9 @@ func buildHistoryItems(detail *Detail, positions map[string]int) []Item {
 		items = append(items, item)
 	}
 	for _, turn := range detail.Turns {
-		add(Item{Turn: turn.Number, Kind: "user", EntryID: turn.User.EntryID, Content: turn.User.Text})
+		if strings.TrimSpace(turn.User.Text) != "" {
+			add(Item{Turn: turn.Number, Kind: "user", EntryID: turn.User.EntryID, Content: turn.User.Text})
+		}
 		for _, message := range turn.Assistants {
 			add(Item{Turn: turn.Number, Kind: "assistant", EntryID: message.EntryID, Content: message.Text})
 		}
