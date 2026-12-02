@@ -1,6 +1,6 @@
 # Quarry
 
-Quarry is a local-first CLI for mining and inspecting saved coding-agent sessions across Pi, Codex, and OpenCode v2. It supports repository-scoped discovery, literal cross-session search, deterministic item listing, bounded turn views, and paginated exact-item reads.
+Quarry is a local-first CLI for mining and inspecting saved coding-agent sessions across Pi, Codex, OpenCode v2, and Antigravity CLI (`agy`). It supports repository-scoped discovery, literal cross-session search, deterministic item listing, bounded turn views, and paginated exact-item reads.
 
 ## Agent skill
 
@@ -21,7 +21,7 @@ go install github.com/corymhall/quarry@latest
 
 ## Session corpus
 
-Quarry reads Pi JSONL sessions, Codex rollouts, and OpenCode v2 SQLite sessions. All sources support `list`, `show`, `search`, `items`, and `read`. Use `--agent pi|codex|opencode` on `list` or cross-session `search` to select one source.
+Quarry reads Pi JSONL sessions, Codex rollouts, OpenCode v2 SQLite sessions, and Antigravity CLI (`agy`) transcripts. All sources support `list`, `show`, `search`, `items`, and `read`. Use `--agent pi|codex|opencode|agy` on `list` or cross-session `search` to select one source.
 
 ```sh
 quarry list --agent codex
@@ -35,6 +35,7 @@ Default locations and overrides:
 | Pi | `~/.pi/agent/sessions` | `QUARRY_PI_SESSIONS_DIR` |
 | Codex | `$CODEX_HOME/sessions` and `$CODEX_HOME/archived_sessions`, with `~/.codex` as the default home | `QUARRY_CODEX_DIR` |
 | OpenCode v2 | `$XDG_DATA_HOME/opencode/opencode.db`, with `~/.local/share` as the default data home | `QUARRY_OPENCODE_DB` |
+| agy | `~/.gemini/antigravity-cli` (`brain/<id>/.system_generated/logs/` and `conversation_summaries.db`) | `QUARRY_AGY_DIR` |
 
 Overrides change only the named source. For a frozen Pi corpus, select Pi explicitly.
 
@@ -45,9 +46,9 @@ QUARRY_PI_SESSIONS_DIR=/path/to/sessions quarry list --agent pi
 ## Repository and directory scope
 
 ```sh
-quarry list --repo ~/work/pulumi-aws
-quarry list --cwd-tree ~/work/pulumi-aws
-quarry search --repo ~/work/pulumi-aws --query microvm
+quarry list --repo /path/to/repo
+quarry list --cwd-tree /path/to/repo
+quarry search --repo /path/to/repo --query microvm
 ```
 
 `--repo` accepts a Git repository path (including a worktree or a subdirectory) or a repository name. Paths compare canonical Git common directories, so they include linked worktrees outside the main repository directory and exclude unrelated repositories with the same name. Git must be installed. Use `./name` to select a relative path explicitly.
@@ -76,7 +77,7 @@ A short coverage summary follows text matches. JSON reports coverage in `scope`:
 
 Individual file diagnostics are off by default. Add `--diagnostics` to show them grouped by directory and reason, in text or JSON (`diagnostics`). The response budget removes diagnostic file details before matches and reports `omitted_skipped_files` when requested details were omitted. Default suppression of diagnostics is not result truncation. Corrupt or unreadable sessions do not prevent cross-session search of other files; single-session reads and list still report parsing errors. Search is uncached and reads each selected active branch.
 
-A session reference can be an ID, an unambiguous ID prefix, a Pi or Codex JSONL file path, or an OpenCode database reference such as `/path/opencode.db#ses_123`. The `agent` field in JSON and the AGENT column in text identify the source. Search scans the saved active branch, including history before compaction. It searches user text, assistant text, tool arguments, and tool results with case-insensitive literal matching by default (no regex).
+A session reference can be an ID, an unambiguous ID prefix, a Pi, Codex, or agy JSONL file path, or an OpenCode database reference such as `/path/opencode.db#ses_123`. The `agent` field in JSON and the AGENT column in text identify the source. Search scans the saved active branch, including history before compaction. It searches user text, assistant text, tool arguments, and tool results with case-insensitive literal matching by default (no regex).
 
 Each matching item returns its first matching excerpt with a shared `item_id` and turn number. JSON also retains session ID, source entry ID, source position, and tool call ID where applicable. Listing, search, and reads share the same item content and identities. Results use active-branch source-entry order. Use `quarry show --turn` to read surrounding context.
 
@@ -123,11 +124,13 @@ When a turn exceeds the budget, `show` omits trailing tool details first, then e
 
 ### Live-session snapshots
 
-For Pi and Codex, `list`, `items`, `show`, `search`, and `read` parse a snapshot bounded to the file size observed at opening. An incomplete JSON value at the unterminated end is ignored, with `incomplete_tail: true` in JSON and a warning in text. Retry after the writer finishes the record. Complete final records without a newline are accepted. Invalid tokens, malformed complete records, incomplete newline-terminated records, and incomplete headers remain errors.
+For Pi, Codex, and agy, `list`, `items`, `show`, `search`, and `read` parse a snapshot bounded to the file size observed at opening. An incomplete JSON value at the unterminated end is ignored, with `incomplete_tail: true` in JSON and a warning in text. Retry after the writer finishes the record. Complete final records without a newline are accepted. Invalid tokens, malformed complete records, incomplete newline-terminated records, and incomplete headers remain errors.
 
 The source SHA-256 covers the observed bytes, including any ignored partial tail. It identifies that snapshot, not a promise that the live file has stopped changing. These reads assume append-only logging during a query; they do not lock the writer. Response limits bound emitted output, not the memory or work required to parse a session. OpenCode v2 reads use read-only SQLite transactions, including uncheckpointed WAL data. Its SHA-256 identifies the logical session metadata and ordered message rows, rather than the database file. Completed and failed tools expose result items, pending tools expose arguments only, and source truncation is preserved. Reverted messages are excluded. Earlier OpenCode storage formats are not supported.
 
 Codex reads response items rather than their event mirrors, preventing duplicate messages. Function calls and custom tool calls retain their paired results. Custom tool inputs are JSON strings. Token records are preferred over legacy token-count events when present, avoiding double counting. Reasoning, images, and compaction summaries are excluded from searchable visible text.
+
+Antigravity CLI (`agy`) prefers `transcript_full.jsonl` and falls back to `transcript.jsonl` (marking `source_truncated` when `content` or `tool_calls` were truncated). Titles, workspace working directories, and parent conversation links are read from `conversation_summaries.db` when available; missing or unreadable summary metadata does not hide transcript evidence. Model thinking blocks and checkpoint compaction summaries are excluded from searchable visible text, while checkpoint token usage is preserved. Subagent sessions without user inputs use their initial system assignment as the starting turn without turning later system notifications into user turns.
 
 ## Test
 

@@ -88,17 +88,18 @@ type Message struct {
 
 // Call contains one tool call and its paired result.
 type Call struct {
-	ID               string          `json:"id"`
-	EntryID          string          `json:"entry_id"`
-	ResultEntryID    string          `json:"result_entry_id,omitempty"`
-	Timestamp        time.Time       `json:"timestamp"`
-	Name             string          `json:"name"`
-	Arguments        json.RawMessage `json:"arguments"`
-	Output           string          `json:"output,omitempty"`
-	OutputBytes      int             `json:"output_bytes"`
-	OutputCharacters int             `json:"output_characters"`
-	IsError          bool            `json:"is_error"`
-	Truncated        bool            `json:"truncated"`
+	ID                 string          `json:"id"`
+	EntryID            string          `json:"entry_id"`
+	ResultEntryID      string          `json:"result_entry_id,omitempty"`
+	Timestamp          time.Time       `json:"timestamp"`
+	Name               string          `json:"name"`
+	Arguments          json.RawMessage `json:"arguments"`
+	ArgumentsTruncated bool            `json:"arguments_truncated,omitempty"`
+	Output             string          `json:"output,omitempty"`
+	OutputBytes        int             `json:"output_bytes"`
+	OutputCharacters   int             `json:"output_characters"`
+	IsError            bool            `json:"is_error"`
+	Truncated          bool            `json:"truncated"`
 }
 
 // ConversationTurn starts with a user message and ends before the next user

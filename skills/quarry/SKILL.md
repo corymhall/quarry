@@ -5,11 +5,11 @@ description: Use Quarry to find and inspect saved coding-agent sessions, answer 
 
 # Quarry
 
-Use the available `quarry` command before reading raw session data when it can answer or narrow the question. If Quarry is not on `PATH`, use the command path supplied by the environment. Quarry queries saved Pi, Codex, and OpenCode v2 sessions; it does not manage session lifecycles.
+Use the available `quarry` command before reading raw session data when it can answer or narrow the question. If Quarry is not on `PATH`, use the command path supplied by the environment. Quarry queries saved Pi, Codex, OpenCode v2, and agy sessions; it does not manage session lifecycles.
 
 ## Choose the query
 
-Start with the question, not a full transcript. Use a supplied session reference directly; do not rediscover it or assume the newest session is the current one. References can be a session ID, an unambiguous ID prefix, a Pi or Codex JSONL path, or an OpenCode database reference such as `/path/opencode.db#ses_123`. Use `--agent pi|codex|opencode` on `list` or cross-session `search` to select one agent.
+Start with the question, not a full transcript. Use a supplied session reference directly; do not rediscover it or assume the newest session is the current one. References can be a session ID, an unambiguous ID prefix, a Pi, Codex, or agy JSONL path, or an OpenCode database reference such as `/path/opencode.db#ses_123`. Use `--agent pi|codex|opencode|agy` on `list` or cross-session `search` to select one agent.
 
 | Need | Command |
 | --- | --- |

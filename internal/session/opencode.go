@@ -46,7 +46,7 @@ func (adapter *OpenCodeAdapter) OpenScan(ctx context.Context) (SessionScan, erro
 	} else if err != nil {
 		return nil, err
 	}
-	db, err := openOpenCode(ctx, adapter.DBPath)
+	db, err := openReadOnlySQLite(ctx, adapter.DBPath)
 	if err != nil {
 		return nil, fmt.Errorf("open OpenCode database: %w", err)
 	}
@@ -98,7 +98,7 @@ func (entry openCodeSessionEntry) Read(ctx context.Context) (*Detail, error) {
 	return readOpenCodeSessionWithDB(ctx, entry.db, entry.dbPath, entry.header.ID)
 }
 
-func openOpenCode(ctx context.Context, path string) (*sql.DB, error) {
+func openReadOnlySQLite(ctx context.Context, path string) (*sql.DB, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -178,7 +178,7 @@ type openCodePart struct {
 }
 
 func readOpenCodeSession(ctx context.Context, path, id string) (*Detail, error) {
-	db, err := openOpenCode(ctx, path)
+	db, err := openReadOnlySQLite(ctx, path)
 	if err != nil {
 		return nil, err
 	}

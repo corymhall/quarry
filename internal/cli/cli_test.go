@@ -42,14 +42,14 @@ func writeReadFixture(t *testing.T, path, content string) {
 
 // TestHelpCommands checks discoverability of top-level commands and flags.
 func TestHelpCommands(t *testing.T) {
-	catalog := session.NewCatalog(session.NewPiAdapter(""), session.NewCodexAdapter(""), session.NewOpenCodeAdapter(""))
+	catalog := session.NewCatalog(session.NewPiAdapter(""), session.NewCodexAdapter(""), session.NewOpenCodeAdapter(""), session.NewAgyAdapter(""))
 	for _, tc := range []struct {
 		args []string
 		want []string
 	}{
 		{
 			args: []string{"--help"},
-			want: []string{"Query normalized records from local agent sessions", "pi, codex, opencode", "list", "show", "search", "items", "read"},
+			want: []string{"Query normalized records from local agent sessions", "pi, codex, opencode, agy", "list", "show", "search", "items", "read"},
 		},
 		{
 			args: []string{"list", "--help"},

@@ -30,6 +30,7 @@ type transcriptEvent struct {
 	Timestamp time.Time
 	Kind      eventKind
 	Text      string
+	Truncated bool
 	Provider  string
 	ModelID   string
 	Name      string
@@ -39,9 +40,10 @@ type transcriptEvent struct {
 }
 
 type toolCallEvent struct {
-	ID        string
-	Name      string
-	Arguments json.RawMessage
+	ID                 string
+	Name               string
+	Arguments          json.RawMessage
+	ArgumentsTruncated bool
 }
 
 type toolResultEvent struct {
@@ -154,7 +156,7 @@ func (builder *turnBuilder) add(event transcriptEvent) {
 func (builder *turnBuilder) addUser(event transcriptEvent) {
 	builder.turns = append(builder.turns, ConversationTurn{
 		Number: len(builder.turns) + 1,
-		User:   Message{EntryID: event.ID, Timestamp: event.Timestamp, Text: event.Text},
+		User:   Message{EntryID: event.ID, Timestamp: event.Timestamp, Text: event.Text, Truncated: event.Truncated},
 	})
 	builder.currentTurn = len(builder.turns) - 1
 }
@@ -173,7 +175,7 @@ func (builder *turnBuilder) addAssistant(event transcriptEvent) {
 	turn := &builder.turns[builder.currentTurn]
 	if strings.TrimSpace(event.Text) != "" {
 		turn.Assistants = append(turn.Assistants, Message{
-			EntryID: event.ID, Timestamp: event.Timestamp, Text: event.Text,
+			EntryID: event.ID, Timestamp: event.Timestamp, Text: event.Text, Truncated: event.Truncated,
 		})
 	}
 	turn.Usage.Add(event.Usage)
@@ -181,17 +183,18 @@ func (builder *turnBuilder) addAssistant(event transcriptEvent) {
 		args := compactJSON(call.Arguments)
 		result := builder.results[call.ID]
 		turn.ToolCalls = append(turn.ToolCalls, Call{
-			ID:               call.ID,
-			EntryID:          event.ID,
-			ResultEntryID:    result.entryID,
-			Timestamp:        event.Timestamp,
-			Name:             call.Name,
-			Arguments:        args,
-			Output:           result.output,
-			OutputBytes:      len([]byte(result.output)),
-			OutputCharacters: utf8.RuneCountInString(result.output),
-			IsError:          result.isError,
-			Truncated:        result.truncated,
+			ID:                 call.ID,
+			EntryID:            event.ID,
+			ResultEntryID:      result.entryID,
+			Timestamp:          event.Timestamp,
+			Name:               call.Name,
+			Arguments:          args,
+			ArgumentsTruncated: call.ArgumentsTruncated,
+			Output:             result.output,
+			OutputBytes:        len([]byte(result.output)),
+			OutputCharacters:   utf8.RuneCountInString(result.output),
+			IsError:            result.isError,
+			Truncated:          result.truncated,
 		})
 		turn.Usage.Add(result.usage)
 		builder.toolNames[call.Name] = true
@@ -248,15 +251,22 @@ func buildHistoryItems(detail *Detail, positions map[string]int) []Item {
 	}
 	for _, turn := range detail.Turns {
 		if strings.TrimSpace(turn.User.Text) != "" {
-			add(Item{Turn: turn.Number, Kind: "user", EntryID: turn.User.EntryID, Content: turn.User.Text})
+			add(Item{
+				Turn: turn.Number, Kind: "user", EntryID: turn.User.EntryID,
+				Content: turn.User.Text, SourceTruncated: turn.User.Truncated,
+			})
 		}
 		for _, message := range turn.Assistants {
-			add(Item{Turn: turn.Number, Kind: "assistant", EntryID: message.EntryID, Content: message.Text})
+			add(Item{
+				Turn: turn.Number, Kind: "assistant", EntryID: message.EntryID,
+				Content: message.Text, SourceTruncated: message.Truncated,
+			})
 		}
 		for _, call := range turn.ToolCalls {
 			add(Item{
 				Turn: turn.Number, Kind: "tool_arguments", EntryID: call.EntryID,
-				CallEntryID: call.EntryID, CallID: call.ID, Tool: call.Name, Content: string(call.Arguments),
+				CallEntryID: call.EntryID, CallID: call.ID, Tool: call.Name,
+				Content: string(call.Arguments), SourceTruncated: call.ArgumentsTruncated,
 			})
 			if call.ResultEntryID != "" {
 				add(Item{

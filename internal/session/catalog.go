@@ -22,7 +22,8 @@ func NewCatalog(adapters ...AgentAdapter) *Catalog {
 }
 
 // DefaultCatalog returns a catalog configured for the standard local agent
-// stores (Pi, Codex, and OpenCode v2), honoring QUARRY_* environment overrides.
+// stores (Pi, Codex, OpenCode v2, and agy), honoring QUARRY_* environment
+// overrides.
 func DefaultCatalog() *Catalog {
 	home, _ := os.UserHomeDir()
 	data := envPath("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
@@ -30,6 +31,7 @@ func DefaultCatalog() *Catalog {
 		NewPiAdapter(envPath(PiSessionsDirEnv, filepath.Join(home, ".pi", "agent", "sessions"))),
 		NewCodexAdapter(envPath(CodexDirEnv, envPath("CODEX_HOME", filepath.Join(home, ".codex")))),
 		NewOpenCodeAdapter(envPath(OpenCodeDBEnv, filepath.Join(data, "opencode", "opencode.db"))),
+		NewAgyAdapter(envPath(AgyDirEnv, filepath.Join(home, ".gemini", "antigravity-cli"))),
 	)
 }
 
