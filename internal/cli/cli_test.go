@@ -1,0 +1,312 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/corymhall/quarry/internal/session"
+)
+
+func executeCLI(t *testing.T, catalog *session.Catalog, args ...string) ([]byte, error) {
+	t.Helper()
+	root := NewRootCmd(catalog)
+	var output bytes.Buffer
+	root.SetOut(&output)
+	root.SetErr(&output)
+	root.SetArgs(args)
+	err := root.ExecuteContext(t.Context())
+	return output.Bytes(), err
+}
+
+func writeReadFixture(t *testing.T, path, content string) {
+	t.Helper()
+	message, err := json.Marshal(map[string]any{
+		"type":     "message",
+		"id":       "u",
+		"parentId": nil,
+		"message":  map[string]any{"role": "user", "content": content},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := "{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"timestamp\":\"2026-09-05T10:00:00Z\",\"cwd\":\"/work\"}\n"
+	if err := os.WriteFile(path, append([]byte(header), append(message, '\n')...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestHelpCommands checks discoverability of top-level commands and flags.
+func TestHelpCommands(t *testing.T) {
+	catalog := session.NewCatalog(session.NewPiAdapter(""), session.NewCodexAdapter(""), session.NewOpenCodeAdapter(""))
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{
+			args: []string{"--help"},
+			want: []string{"Query normalized records from local agent sessions", "pi, codex, opencode", "list", "show", "search", "items", "read"},
+		},
+		{
+			args: []string{"list", "--help"},
+			want: []string{"List metadata for available agent sessions", "--repo", "--cwd", "--since", "--until", "--model", "--tool", "--named", "--limit", "--format", "quarry list --repo toolkit --since 30d"},
+		},
+		{
+			args: []string{"show", "--help"},
+			want: []string{"Show metadata and a user-turn index", "--turn", "--assistant", "--tools", "--tool-output", "--max-output-chars", "--format", "quarry show 01a00055 --turn 2"},
+		},
+	} {
+		out, err := executeCLI(t, catalog, tc.args...)
+		if err != nil {
+			t.Fatalf("%v error = %v", tc.args, err)
+		}
+		help := string(out)
+		for _, expected := range tc.want {
+			if !strings.Contains(help, expected) {
+				t.Errorf("%v help missing %q:\n%s", tc.args, expected, help)
+			}
+		}
+	}
+}
+
+// TestListInvalidOptions checks command-level list validation.
+func TestListInvalidOptions(t *testing.T) {
+	catalog := session.NewCatalog(session.NewPiAdapter(t.TempDir()))
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "unknown agent", args: []string{"list", "--agent", "unknown"}, want: "unknown agent"},
+		{name: "zero limit", args: []string{"list", "--limit", "0"}, want: "--limit must be greater than zero"},
+		{name: "unknown format", args: []string{"list", "--format", "yaml"}, want: "--format must be one of text, json, or jsonl"},
+		{name: "inverted time bounds", args: []string{"list", "--since", "2026-09-01T00:00:00Z", "--until", "2026-08-01T00:00:00Z"}, want: "--since must not be after --until"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := executeCLI(t, catalog, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestUniqueSessionReferencesExtendsCollidingUUIDv7Prefixes checks text IDs.
+func TestUniqueSessionReferencesExtendsCollidingUUIDv7Prefixes(t *testing.T) {
+	summaries := []session.Summary{
+		{ID: "019ffc65-f361-7aa7-aeff-7461517f6b6b"},
+		{ID: "019ffc65-f35f-7ab4-bc11-7c6616c2ac84"},
+		{ID: "019ffc65-f373-7569-8b89-1df71fa95374"},
+		{ID: "01a00055-cbbe-78eb-bd80-64e4a6c3fdf0"},
+	}
+	actual := uniqueSessionReferences(summaries)
+	expected := []string{"019ffc65-f36", "019ffc65-f35", "019ffc65-f37", "01a00055"}
+	for index := range expected {
+		if actual[index] != expected[index] {
+			t.Fatalf("reference %d = %q, want %q", index, actual[index], expected[index])
+		}
+	}
+}
+
+// TestSearchValidationAndExecution checks single and cross-session search.
+func TestSearchValidationAndExecution(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.jsonl")
+	data := `{"type":"session","version":3,"id":"test-session","timestamp":"2026-08-14T12:00:00Z","cwd":"/work/test"}
+{"type":"message","id":"user1","parentId":null,"message":{"role":"user","content":"Connection refused"}}
+`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	catalog := session.NewCatalog(session.NewPiAdapter(dir))
+
+	for _, args := range [][]string{
+		{"search"},
+		{"search", "abc"},
+		{"search", "abc", "--query", ""},
+		{"search", "abc", "extra", "--query", "x"},
+		{"search", "abc", "--query", "x", "--limit", "0"},
+		{"search", "abc", "--query", "x", "--excerpt-chars", "0"},
+		{"search", "abc", "--query", "x", "--max-output-bytes", "511"},
+		{"search", "abc", "--query", "x", "--format", "yaml"},
+		{"search", "abc", "--query", "x", "--field", "thinking"},
+		{"search", "abc", "--query", "x", "--turn", "0"},
+		{"search", "abc", "--query", "x", "--from-turn", "3", "--to-turn", "2"},
+		{"search", "abc", "--query", "x", "--turn", "1", "--to-turn", "2"},
+		{"search", "abc", "--query", "x", "--repo", "toolkit"},
+		{"search", "abc", "--query", "x", "--agent", "pi"},
+		{"search", "abc", "--query", "x", "--named"},
+		{"search", "--query", "x", "--since", "bad"},
+		{"search", "--query", "x", "--since", "2026-09-01T00:00:00Z", "--until", "2026-08-01T00:00:00Z"},
+	} {
+		if _, err := executeCLI(t, catalog, args...); err == nil {
+			t.Fatalf("accepted invalid args %v", args)
+		}
+	}
+
+	out, err := executeCLI(t, catalog, "search", path, "--query", "connection", "--format", "json", "--turn", "1", "--field", "user", "--recent-first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var single session.SearchResult
+	if err := json.Unmarshal(out, &single); err != nil {
+		t.Fatal(err)
+	}
+	if single.SessionID != "test-session" || len(single.Matches) != 1 || single.Matches[0].EntryID != "user1" {
+		t.Fatalf("single = %#v", single)
+	}
+
+	out, err = executeCLI(t, catalog, "search", "--query", "connection", "--cwd-tree", "/work", "--since", "2026-08-01T00:00:00Z", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cross session.SearchResult
+	if err := json.Unmarshal(out, &cross); err != nil {
+		t.Fatal(err)
+	}
+	if cross.Scope == nil || cross.Scope.SessionsSearched != 1 || len(cross.Matches) != 1 || cross.Matches[0].SessionID != "test-session" {
+		t.Fatalf("cross = %#v", cross)
+	}
+}
+
+// TestItemsAndReadRoundTrip checks listing, reading, and validation.
+func TestItemsAndReadRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "items.jsonl")
+	writeReadFixture(t, path, "hello 界")
+	catalog := session.NewCatalog(session.NewPiAdapter(dir))
+
+	out, err := executeCLI(t, catalog, "items", path, "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed session.ItemsResult
+	if err := json.Unmarshal(out, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Items) != 1 {
+		t.Fatalf("listed = %#v", listed)
+	}
+
+	out, err = executeCLI(t, catalog, "read", path, "--item", listed.Items[0].ID, "--offset-chars", "6", "--limit-chars", "1", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read session.ItemRead
+	if err := json.Unmarshal(out, &read); err != nil {
+		t.Fatal(err)
+	}
+	if read.Content != "界" || read.ItemID != listed.Items[0].ID || read.NextOffsetChars != 7 {
+		t.Fatalf("read = %#v", read)
+	}
+
+	for _, args := range [][]string{
+		{"items"},
+		{"items", "abc", "--turn", "0"},
+		{"items", "abc", "--turn", "1", "--from-turn", "1"},
+		{"items", "abc", "--from-turn", "3", "--to-turn", "2"},
+		{"items", "abc", "--field", "unknown"},
+		{"items", "abc", "--limit", "0"},
+		{"items", "abc", "--preview-chars", "0"},
+		{"items", "abc", "--max-output-bytes", "511"},
+		{"items", "abc", "--format", "yaml"},
+		{"read"},
+		{"read", "abc"},
+		{"read", "abc", "--item", "x", "--entry", "y"},
+		{"read", "abc", "--item", "x", "--field", "text"},
+		{"read", "abc", "--entry", "x", "--offset-chars", "-1"},
+		{"read", "abc", "--entry", "x", "--limit-chars", "0"},
+		{"read", "abc", "--entry", "x", "--max-output-bytes", "511"},
+		{"read", "abc", "--call", "x"},
+	} {
+		if _, err := executeCLI(t, catalog, args...); err == nil {
+			t.Fatalf("accepted invalid args %v", args)
+		}
+	}
+}
+
+// TestReadBudgetPaging checks paging when JSON escaping exceeds budget.
+func TestReadBudgetPaging(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.jsonl")
+	content := strings.Repeat("界\n\"", 1000)
+	writeReadFixture(t, path, content)
+	catalog := session.NewCatalog(session.NewPiAdapter(dir))
+
+	offset := 0
+	var assembled strings.Builder
+	for {
+		out, err := executeCLI(t, catalog, "read", path, "--entry", "u", "--offset-chars", strconv.Itoa(offset), "--limit-chars", "3000", "--max-output-bytes", "700", "--format", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var item session.ItemRead
+		if err := json.Unmarshal(out, &item); err != nil {
+			t.Fatal(err)
+		}
+		if len(out) > 700 || item.OffsetChars != offset || item.NextOffsetChars <= offset {
+			t.Fatalf("invalid page: %#v, bytes %d", item, len(out))
+		}
+		if offset == 0 && !item.ResponseTruncated {
+			t.Fatal("first page did not report budget truncation")
+		}
+		assembled.WriteString(item.Content)
+		if !item.HasMore {
+			break
+		}
+		offset = item.NextOffsetChars
+	}
+	if assembled.String() != content {
+		t.Fatal("paging lost or duplicated characters")
+	}
+}
+
+// TestLiveWarningsThroughCLI checks incomplete-tail warnings on every command.
+func TestLiveWarningsThroughCLI(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "live.jsonl")
+	writeReadFixture(t, path, "test message")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // Test-owned temporary fixture.
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.WriteString(`{"type":"message","id":"pending`)
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		t.Fatalf("append: %v, close: %v", writeErr, closeErr)
+	}
+	catalog := session.NewCatalog(session.NewPiAdapter(dir))
+	for _, format := range []string{"json", "text"} {
+		for _, args := range [][]string{
+			{"list"},
+			{"items", path},
+			{"show", path},
+			{"show", path, "--turn", "1"},
+			{"search", path, "--query", "test"},
+			{"read", path, "--entry", "u"},
+		} {
+			out, err := executeCLI(t, catalog, append(args, "--format", format)...)
+			if err != nil {
+				t.Fatalf("%v (%s) error = %v", args, format, err)
+			}
+			checkLiveCLIOutput(t, out, format)
+		}
+	}
+}
+
+func checkLiveCLIOutput(t *testing.T, data []byte, format string) {
+	t.Helper()
+	if format == "json" {
+		if !json.Valid(data) || !bytes.Contains(data, []byte(`"incomplete_tail": true`)) {
+			t.Fatalf("output = %s", data)
+		}
+		return
+	}
+	if !strings.Contains(string(data), "incomplete final session record ignored") {
+		t.Fatalf("output = %s", data)
+	}
+}

@@ -42,17 +42,10 @@ linters:
     # Modernization checks from golang/tools modernize suite.
     - modernize
 
-  exclusions:
-    rules:
-      # Declarative seed records repeat values without sharing concepts.
-      - path: '(^|/)seed\.go$'
-        linters:
-          - goconst
-
 formatters:
   settings:
     gofumpt:
-      module-path: evaler
+      module-path: github.com/corymhall/quarry
   enable:
     - goimports
     - gofumpt
