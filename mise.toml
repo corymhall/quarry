@@ -1,0 +1,19 @@
+[tools]
+go = "1.26.5"
+golangci-lint = "2"
+hk = "1.55"
+
+[tasks]
+lint = "hk check --all --safe"
+"lint:fix" = "hk fix"
+test = "go test ./..."
+
+[tasks.build]
+depends = ['lint', 'test']
+run = "go build -o bin/quarry ."
+
+[tasks.install-quarry]
+depends = ["build"]
+run = """
+install -m 0755 bin/quarry "$HOME/.local/bin/quarry"
+"""
