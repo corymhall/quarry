@@ -143,6 +143,8 @@ func TestSearchValidationAndExecution(t *testing.T) {
 		{args: []string{"search", path, "--query", "x", "--repo", "toolkit"}, want: "--repo cannot be combined with a session reference"},
 		{args: []string{"search", path, "--query", "x", "--agent", "pi"}, want: "--agent cannot be combined with a session reference"},
 		{args: []string{"search", path, "--query", "x", "--named"}, want: "--named cannot be combined with a session reference"},
+		{args: []string{"search", path, "--query", "x", "--max-per-session", "2"}, want: "--max-per-session cannot be combined with a session reference"},
+		{args: []string{"search", "--query", "x", "--max-per-session", "-1"}, want: "max-per-session must not be negative"},
 		{args: []string{"search", "--query", "x", "--since", "bad"}, want: "parse --since"},
 		{args: []string{"search", "--query", "x", "--since", "2026-09-01T00:00:00Z", "--until", "2026-08-01T00:00:00Z"}, want: "--since must not be after --until"},
 	} {
@@ -175,6 +177,70 @@ func TestSearchValidationAndExecution(t *testing.T) {
 	if cross.Scope == nil || cross.Scope.SessionsSearched != 1 || len(cross.Matches) != 1 || cross.Matches[0].SessionID != "test-session" {
 		t.Fatalf("cross = %#v", cross)
 	}
+}
+
+// TestSearchCLIMaxPerSession checks the default per-session cap, zero override,
+// text truncation notice, and single-session exemption.
+func TestSearchCLIMaxPerSession(t *testing.T) {
+	dir := t.TempDir()
+	noisyPath := filepath.Join(dir, "noisy.jsonl")
+	noisy := `{"type":"session","version":3,"id":"noisy","timestamp":"2026-02-01T00:00:00Z","cwd":"/work/acme"}
+{"type":"message","id":"m1","parentId":null,"message":{"role":"user","content":"alpha 1"}}
+{"type":"message","id":"m2","parentId":"m1","message":{"role":"assistant","content":[{"type":"text","text":"alpha 2"}]}}
+{"type":"message","id":"m3","parentId":"m2","message":{"role":"user","content":"alpha 3"}}
+{"type":"message","id":"m4","parentId":"m3","message":{"role":"assistant","content":[{"type":"text","text":"alpha 4"}]}}
+{"type":"message","id":"m5","parentId":"m4","message":{"role":"user","content":"alpha 5"}}
+`
+	older := `{"type":"session","version":3,"id":"older","timestamp":"2026-01-01T00:00:00Z","cwd":"/work/acme"}
+{"type":"message","id":"o1","parentId":null,"message":{"role":"user","content":"alpha old"}}
+`
+	for p, body := range map[string]string{noisyPath: noisy, filepath.Join(dir, "older.jsonl"): older} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog := session.NewCatalog(session.NewPiAdapter(dir))
+
+	// Default cross-session search caps noisy at 3 so older surfaces too.
+	capped := mustSearchCLIJSON(t, catalog, "search", "--cwd", "/work/acme", "--query", "alpha", "--limit", "4", "--format", "json")
+	if len(capped.Matches) != 4 || !capped.Truncated || capped.Matches[3].SessionID != "older" {
+		t.Fatalf("capped = %#v", capped)
+	}
+
+	// --max-per-session 0 disables the per-session cap.
+	uncapped := mustSearchCLIJSON(t, catalog, "search", "--cwd", "/work/acme", "--query", "alpha", "--limit", "4", "--max-per-session", "0", "--format", "json")
+	if len(uncapped.Matches) != 4 || uncapped.Matches[3].SessionID != "noisy" {
+		t.Fatalf("uncapped = %#v", uncapped)
+	}
+
+	// Single-session search is not capped by the default of 3.
+	single := mustSearchCLIJSON(t, catalog, "search", noisyPath, "--query", "alpha", "--format", "json")
+	if len(single.Matches) != 5 || single.Truncated {
+		t.Fatalf("single = %#v", single)
+	}
+
+	// Cross-session text truncation mentions --max-per-session when capped.
+	textOut, err := executeCLI(t, catalog, "search", "--cwd", "/work/acme", "--query", "alpha", "--limit", "4", "--format", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(textOut), "--max-per-session") {
+		t.Fatalf("expected --max-per-session in text truncation notice, got:\n%s", textOut)
+	}
+}
+
+func mustSearchCLIJSON(t *testing.T, catalog *session.Catalog, args ...string) session.SearchResult {
+	t.Helper()
+
+	out, err := executeCLI(t, catalog, args...)
+	if err != nil {
+		t.Fatalf("%v error = %v", args, err)
+	}
+	var result session.SearchResult
+	if err := json.Unmarshal(out, &result); err != nil {
+		t.Fatalf("%v unmarshal error = %v", args, err)
+	}
+	return result
 }
 
 // TestItemsAndReadRoundTrip checks listing, reading, and validation.

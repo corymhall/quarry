@@ -9,10 +9,13 @@ import (
 )
 
 // SearchOptions controls literal search on the active branch of one session.
+// MaxPerSession caps per-session matches during cross-session search
+// (0 means unlimited and is required for single-session Search).
 type SearchOptions struct {
 	Query         string
 	CaseSensitive bool
 	Limit         int
+	MaxPerSession int
 	ExcerptChars  int
 	Field         string
 	Tool          string
@@ -29,6 +32,9 @@ func (options SearchOptions) Validate() error {
 	}
 	if options.Limit < 1 || options.ExcerptChars < 1 {
 		return errors.New("search limits must be greater than zero")
+	}
+	if options.MaxPerSession < 0 {
+		return errors.New("max-per-session must not be negative")
 	}
 	return options.itemFilter().Validate()
 }
@@ -84,6 +90,9 @@ type SearchResult struct {
 func (catalog *Catalog) Search(ctx context.Context, reference string, options SearchOptions) (SearchResult, error) {
 	if err := options.Validate(); err != nil {
 		return SearchResult{}, err
+	}
+	if options.MaxPerSession != 0 {
+		return SearchResult{}, errors.New("max-per-session applies only to cross-session search")
 	}
 	detail, err := catalog.Get(ctx, reference)
 	if err != nil {

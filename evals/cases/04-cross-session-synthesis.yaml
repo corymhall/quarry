@@ -1,0 +1,44 @@
+id: 04-cross-session-synthesis
+title: Synthesize backoff settings and environment flag across two sessions
+description: Combines details from eval-03-buried-needle and eval-05-cross-session-part2.
+
+input:
+  prompt: |
+    Using only the `quarry` CLI, inspect past sessions with working directory `--cwd /work/acme`.
+    What retry backoff configuration (`max_attempts`, `base_delay`, `jitter`) AND environment variable control `pkg/client/retry.go`?
+    Cite the relevant session IDs and exact item IDs.
+
+expect:
+  exit_code: 0
+  must_contain:
+    - "250ms"
+    - "ACME_STRICT_BACKOFF"
+
+judges:
+  - id: assertions
+    type: rule_based
+    success:
+      - exit_code: 0
+      - output_contains:
+          all:
+            - "max_attempts"
+            - "250ms"
+            - "full"
+            - "ACME_STRICT_BACKOFF"
+            - "eval-03-buried-needle"
+            - "eval-05-cross-session-part2"
+      - output_contains:
+          any:
+            - "item_f38aef3df6885093ef513a4feb6d55d243a4402b800afaf71a70fcde75b2026b"
+            - "item_61c49a64b52efdd89aadd9558f322c76dfacb979dd12271343de622241beea1b"
+      - output_contains:
+          any:
+            - "item_e13a52babbccd49b7a25d50723c228cc045f9e6132d54aa60e3d86a64a50b5b0"
+            - "item_c8f709547c5367165fe0921930c1338412895dafe2c49c79dbe26f8441628102"
+      - output_matches:
+          all:
+            - "(?i)max_attempts\\s*[=:]?\\s*5\\b"
+  - id: telemetry
+    type: script
+    script_path: evals/scripts/grade-case.sh
+    timeout_seconds: 30

@@ -150,3 +150,90 @@ func TestSearchAcrossActivityOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchAcrossMaxPerSession checks per-session caps, truncation, and
+// validation.
+func TestSearchAcrossMaxPerSession(t *testing.T) {
+	corpus := t.TempDir()
+	writeMaxPerSessionFixtures(t, corpus)
+	catalog := NewCatalog(NewPiAdapter(corpus))
+
+	capped, err := catalog.SearchAcross(t.Context(), ListFilter{}, SearchOptions{
+		Query:         "needle",
+		Limit:         4,
+		MaxPerSession: 2,
+		ExcerptChars:  100,
+	})
+	if err != nil {
+		t.Fatalf("SearchAcross(capped) error = %v", err)
+	}
+	gotIDs := make([]string, 0, len(capped.Matches))
+	for _, match := range capped.Matches {
+		gotIDs = append(gotIDs, match.SessionID)
+	}
+	if !slices.Equal(gotIDs, []string{"new-noisy", "new-noisy", "old-exact", "old-exact"}) || !capped.Truncated {
+		t.Fatalf("capped = %v, truncated=%v", gotIDs, capped.Truncated)
+	}
+
+	exactCap, err := catalog.SearchAcross(t.Context(), ListFilter{}, SearchOptions{
+		Query:         "onlyold",
+		Limit:         10,
+		MaxPerSession: 2,
+		ExcerptChars:  100,
+	})
+	if err != nil {
+		t.Fatalf("SearchAcross(exactCap) error = %v", err)
+	}
+	if len(exactCap.Matches) != 2 || exactCap.Truncated {
+		t.Fatalf("exactCap len=%d truncated=%v, want len=2 truncated=false", len(exactCap.Matches), exactCap.Truncated)
+	}
+
+	unlimited, err := catalog.SearchAcross(t.Context(), ListFilter{}, SearchOptions{
+		Query:        "needle",
+		Limit:        10,
+		ExcerptChars: 100,
+	})
+	if err != nil {
+		t.Fatalf("SearchAcross(unlimited) error = %v", err)
+	}
+	if len(unlimited.Matches) != 6 || unlimited.Truncated {
+		t.Fatalf("unlimited len=%d truncated=%v, want len=6 truncated=false", len(unlimited.Matches), unlimited.Truncated)
+	}
+
+	if _, err := catalog.SearchAcross(t.Context(), ListFilter{}, SearchOptions{
+		Query:         "needle",
+		Limit:         10,
+		MaxPerSession: -1,
+		ExcerptChars:  100,
+	}); err == nil {
+		t.Fatal("expected negative MaxPerSession error")
+	}
+	if _, err := catalog.Search(t.Context(), "old-exact", SearchOptions{
+		Query:         "needle",
+		Limit:         10,
+		MaxPerSession: 2,
+		ExcerptChars:  100,
+	}); err == nil {
+		t.Fatal("expected single-session MaxPerSession error")
+	}
+}
+
+func writeMaxPerSessionFixtures(t *testing.T, corpus string) {
+	t.Helper()
+
+	noisy := `{"type":"session","version":3,"id":"new-noisy","timestamp":"2026-02-01T00:00:00Z","cwd":"/work/test"}
+{"type":"message","id":"n1","parentId":null,"message":{"role":"user","content":"needle 1"}}
+{"type":"message","id":"n2","parentId":"n1","message":{"role":"assistant","content":[{"type":"text","text":"needle 2"}]}}
+{"type":"message","id":"n3","parentId":"n2","message":{"role":"user","content":"needle 3"}}
+{"type":"message","id":"n4","parentId":"n3","message":{"role":"assistant","content":[{"type":"text","text":"needle 4"}]}}
+`
+	old := `{"type":"session","version":3,"id":"old-exact","timestamp":"2026-01-01T00:00:00Z","cwd":"/work/test"}
+{"type":"message","id":"o1","parentId":null,"message":{"role":"user","content":"needle onlyold 1"}}
+{"type":"message","id":"o2","parentId":"o1","message":{"role":"assistant","content":[{"type":"text","text":"needle onlyold 2"}]}}
+`
+	for name, body := range map[string]string{"new-noisy.jsonl": noisy, "old-exact.jsonl": old} {
+		if err := os.WriteFile(filepath.Join(corpus, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -1,2 +1,6 @@
 # Build artifacts
 bin/quarry
+
+# Local private eval corpora, traces, and run outputs
+evals/local/
+evals/runs/

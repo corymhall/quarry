@@ -12,6 +12,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const defaultMaxPerSession = 3
+
 type searchOptions struct {
 	session.SearchOptions
 	Scope          listOptions
@@ -37,7 +39,8 @@ func newSearchCmd(catalog *session.Catalog) *cobra.Command {
 		Short: "Find literal text in saved session active branches",
 		Long: "Search user and assistant text, tool arguments, and tool results. " +
 			"Omit the session reference to search across sessions, with optional repository, directory, time, and model filters. " +
-			"Sessions are ordered by newest activity first. Matching is case-insensitive by default. " +
+			"Sessions are ordered by newest activity first. Cross-session search caps matches per session with --max-per-session (default 3, 0 for unlimited). " +
+			"Matching is case-insensitive by default. " +
 			"Returns one excerpt per matching field. Within a session, default order is source-entry order, shared with `quarry items`. " +
 			"Tool results use their own entry position. --recent-first reverses local item order. Limits apply to the complete response. " +
 			"Read a match with `quarry read <session> --item`. Use `quarry show --turn` to read surrounding context.",
@@ -76,6 +79,7 @@ func newSearchCmd(catalog *session.Catalog) *cobra.Command {
 	flags.StringVar(&options.Query, "query", "", "literal text to find (required; no regex)")
 	flags.BoolVar(&options.CaseSensitive, "case-sensitive", false, "match letter case exactly")
 	flags.IntVar(&options.Limit, "limit", 20, "maximum matching fields")
+	flags.IntVar(&options.MaxPerSession, "max-per-session", defaultMaxPerSession, "maximum matching fields per session in cross-session search (0 for unlimited)")
 	flags.IntVar(&options.ExcerptChars, "excerpt-chars", 240, "maximum Unicode characters per excerpt")
 	flags.IntVar(&options.MaxOutputBytes, "max-output-bytes", defaultMaxBytes, "maximum total response bytes, including metadata (minimum 512)")
 	flags.StringVar(&options.Format, "format", outputFormatText, "output format: text or json")
@@ -93,7 +97,7 @@ func newSearchCmd(catalog *session.Catalog) *cobra.Command {
 }
 
 func rejectSearchScopeFlags(command *cobra.Command) error {
-	for _, flag := range []string{"agent", "repo", "cwd", "cwd-tree", "since", "until", "model", "named"} {
+	for _, flag := range []string{"agent", "repo", "cwd", "cwd-tree", "since", "until", "model", "named", "max-per-session"} {
 		if command.Flags().Changed(flag) {
 			return fmt.Errorf("--%s cannot be combined with a session reference", flag)
 		}
@@ -112,6 +116,7 @@ func runSearch(ctx context.Context, catalog *session.Catalog, reference string, 
 		}
 		result, err = catalog.SearchAcross(ctx, filter, options.SearchOptions)
 	} else {
+		options.MaxPerSession = 0
 		result, err = catalog.Search(ctx, reference, options.SearchOptions)
 	}
 	if err != nil {
@@ -192,6 +197,10 @@ func renderSearch(output io.Writer, options searchOptions, result session.Search
 		return err
 	}
 	if result.Truncated {
+		if result.Scope != nil && options.MaxPerSession > 0 {
+			_, err := fmt.Fprintln(output, "Results truncated: matching fields omitted. Increase --limit, --max-per-session, or --max-output-bytes, or narrow --query.")
+			return err
+		}
 		_, err := fmt.Fprintln(output, "Results truncated: matching fields omitted. Increase --limit or --max-output-bytes, or narrow --query.")
 		return err
 	}

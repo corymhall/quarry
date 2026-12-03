@@ -1,0 +1,38 @@
+# Template for evaluating Quarry against your private frozen local snapshot.
+# Copy to a private location (e.g. ~/.local/share/quarry-evals/<snapshot>/eval.yaml
+# or evals/local/eval.yaml, which is gitignored) and customize cases/paths.
+
+schema_version: v1alpha1
+
+environment:
+  type: none
+
+skills:
+  - source: local_path
+    path: skills/quarry
+    include:
+      - SKILL.md
+
+engine:
+  name: codex
+
+cases:
+  files:
+    # Point at private cases kept under evals/local/cases/ or ~/.local/share/quarry-evals/<snapshot>/cases/
+    - evals/local/cases/example-real-question.yaml
+  defaults:
+    timeout_seconds: 180
+    max_turns: 10
+    expect:
+      exit_code: 0
+  parallelism: 1
+
+benchmark:
+  enabled: false
+
+report:
+  formats:
+    - json
+    - html
+  artifacts:
+    - transcript

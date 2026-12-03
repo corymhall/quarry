@@ -1,0 +1,44 @@
+# skill-up configuration for evaluating Quarry + skills/quarry/SKILL.md
+# Docs: https://alibaba.github.io/skill-up/guide/writing-evals
+
+schema_version: v1alpha1
+
+environment:
+  type: none
+
+# Paths resolve from the repository root (the directory containing evals/).
+skills:
+  - source: local_path
+    path: skills/quarry
+    include:
+      - SKILL.md
+
+# Built-in engines: codex, claude_code, opencode, qwen_code, qodercli.
+# Override at runtime with: skill-up run evals/eval.yaml --engine claude_code
+engine:
+  name: codex
+
+cases:
+  files:
+    - evals/cases/01-superseded-decision.yaml
+    - evals/cases/02-needle-behind-noise.yaml
+    - evals/cases/03-claim-vs-tool-result.yaml
+    - evals/cases/04-cross-session-synthesis.yaml
+    - evals/cases/05-abstention-missing-fact.yaml
+  defaults:
+    timeout_seconds: 120
+    max_turns: 8
+    expect:
+      exit_code: 0
+  parallelism: 1
+
+benchmark:
+  # Set to true (or pass --baseline) to run with_skill vs without_skill A/B.
+  enabled: false
+
+report:
+  formats:
+    - json
+    - html
+  artifacts:
+    - transcript

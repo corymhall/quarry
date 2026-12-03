@@ -46,9 +46,10 @@ func (catalog *Catalog) SearchAcross(ctx context.Context, filter ListFilter, opt
 		result  SearchResult
 	}
 	groups := make([]group, 0)
+	perSession := perSessionSearchOptions(options)
 	skipped, err := catalog.scan(ctx, filter, true, func(detail *Detail) error {
 		result.Scope.SessionsSearched++
-		found, err := searchDetail(ctx, detail, options)
+		found, err := searchDetail(ctx, detail, perSession)
 		if err != nil {
 			return err
 		}
@@ -86,4 +87,11 @@ func (catalog *Catalog) SearchAcross(ctx context.Context, filter ListFilter, opt
 		}
 	}
 	return result, nil
+}
+
+func perSessionSearchOptions(options SearchOptions) SearchOptions {
+	if options.MaxPerSession > 0 {
+		options.Limit = min(options.Limit, options.MaxPerSession)
+	}
+	return options
 }

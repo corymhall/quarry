@@ -2,6 +2,7 @@
 go = "1.26.5"
 golangci-lint = "2"
 hk = "1.55"
+"github:alibaba/skill-up" = "0.16.0"
 
 [tasks]
 lint = "hk check --all --safe"

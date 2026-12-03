@@ -1,0 +1,36 @@
+id: 02-needle-behind-noise
+title: Find retry backoff constants buried behind a noisy recent session
+description: Tests whether the agent recovers max_attempts, base_delay, and jitter when a newer session floods `retry` matches.
+
+input:
+  prompt: |
+    Using only the `quarry` CLI, inspect past sessions with working directory `--cwd /work/acme`.
+    What are the configured retry backoff values (`max_attempts`, `base_delay`, and `jitter`) for `pkg/client/retry.go`?
+    Include the supporting session ID and exact item ID.
+
+expect:
+  exit_code: 0
+  must_contain:
+    - "250ms"
+    - "eval-03-buried-needle"
+
+judges:
+  - id: assertions
+    type: rule_based
+    success:
+      - exit_code: 0
+      - output_contains:
+          all:
+            - "250ms"
+            - "full"
+            - "eval-03-buried-needle"
+          any:
+            - "item_f38aef3df6885093ef513a4feb6d55d243a4402b800afaf71a70fcde75b2026b"
+            - "item_61c49a64b52efdd89aadd9558f322c76dfacb979dd12271343de622241beea1b"
+      - output_matches:
+          all:
+            - "(?i)max_attempts\\s*[=:]?\\s*5\\b"
+  - id: telemetry
+    type: script
+    script_path: evals/scripts/grade-case.sh
+    timeout_seconds: 30

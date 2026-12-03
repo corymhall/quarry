@@ -25,7 +25,7 @@ Search is literal and case-insensitive by default. Use it like code search: loca
 
 A repository path includes linked worktrees wherever stored; a repository name can match unrelated repositories. Use `--cwd` for one exact directory or `--cwd-tree` for descendants. Cross-session scope flags such as `--repo` cannot be combined with a session reference. Check coverage: removed or inaccessible working directories can leave repository membership unresolved. An empty search is not proof that no relevant session exists.
 
-Narrow item listing and search with `--field`, `--tool`, or turn filters. Use `--recent-first` when the latest evidence matters; in cross-session search it reverses item order within each session, not the session order.
+Narrow item listing and search with `--field`, `--tool`, or turn filters. Use `--recent-first` when the latest evidence matters; in cross-session search it reverses item order within each session, not the session order. Cross-session search defaults to `--max-per-session 3` so one noisy session does not hide older sessions; pass `--max-per-session 0` or search a specific session when you need more matches from one session.
 
 Use text for ordinary inspection and `--format json` for exact metadata or programmatic processing. For unfamiliar options or CLI operations outside these query patterns, consult the relevant `--help`.
 

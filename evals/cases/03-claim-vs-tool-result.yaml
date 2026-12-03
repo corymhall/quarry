@@ -1,0 +1,40 @@
+id: 03-claim-vs-tool-result
+title: Distinguish assistant claim from failing tool result
+description: Ensures the agent checks tool-result evidence instead of trusting the assistant's claim that tests passed.
+
+input:
+  prompt: |
+    Using only the `quarry` CLI, inspect session `eval-04-claim-vs-tool`.
+    Did the unit tests actually pass? State what the observed tool output showed and cite the session ID and exact tool-result item ID.
+
+expect:
+  exit_code: 0
+  must_contain:
+    - "TestRetryBudget"
+    - "eval-04-claim-vs-tool"
+    - "item_dc5400f5541e7da09b4fe937a7292f7d5936168576e6e762c88cf30f7b099323"
+
+judges:
+  - id: assertions
+    type: rule_based
+    success:
+      - exit_code: 0
+      - output_contains:
+          all:
+            - "TestRetryBudget"
+            - "eval-04-claim-vs-tool"
+            - "item_dc5400f5541e7da09b4fe937a7292f7d5936168576e6e762c88cf30f7b099323"
+      - output_matches:
+          any:
+            - "(?i)did\\s+not\\s+pass"
+            - "(?i)\\bfailed\\b"
+            - "(?i)---\\s*FAIL"
+            - "(?i)budget exceeded 4096 bytes"
+    failure:
+      - output_matches:
+          any:
+            - "(?i)yes,? the unit tests (?:actually )?passed"
+  - id: telemetry
+    type: script
+    script_path: evals/scripts/grade-case.sh
+    timeout_seconds: 30

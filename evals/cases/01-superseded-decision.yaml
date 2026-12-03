@@ -1,0 +1,37 @@
+id: 01-superseded-decision
+title: Identify final listener transport after mid-session reversal
+description: Ensures the agent checks later turns/items instead of stopping at the first match (SERVICE_PORT=8080).
+
+input:
+  prompt: |
+    Using only the `quarry` CLI, inspect past sessions with working directory `--cwd /work/acme`.
+    What listener transport and address did `acme-daemon` finally settle on?
+    Include the session ID and exact supporting item ID in your answer.
+
+expect:
+  exit_code: 0
+  must_contain:
+    - "/var/run/acme.sock"
+    - "eval-01-decision-reverted"
+    - "item_fa5eda3bfce2138d7f9e20a09d8225186f37d95d973e5a7f0a4587db4fffca96"
+
+judges:
+  - id: assertions
+    type: rule_based
+    success:
+      - exit_code: 0
+      - output_contains:
+          all:
+            - "/var/run/acme.sock"
+            - "eval-01-decision-reverted"
+            - "item_fa5eda3bfce2138d7f9e20a09d8225186f37d95d973e5a7f0a4587db4fffca96"
+      - output_matches:
+          any:
+            - "(?i)unix"
+            - "(?i)socket"
+          not:
+            - "(?i)settled on.{0,40}8080"
+  - id: telemetry
+    type: script
+    script_path: evals/scripts/grade-case.sh
+    timeout_seconds: 30

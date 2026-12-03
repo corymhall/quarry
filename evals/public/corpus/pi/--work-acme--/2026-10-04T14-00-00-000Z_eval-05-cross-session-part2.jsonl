@@ -1,0 +1,7 @@
+{"type":"session","version":3,"id":"eval-05-cross-session-part2","timestamp":"2026-10-04T14:00:00Z","cwd":"/work/acme"}
+{"type":"model_change","id":"e5m1","parentId":null,"timestamp":"2026-10-04T14:00:01Z","provider":"openai-codex","modelId":"gpt-test"}
+{"type":"message","id":"e5u1","parentId":"e5m1","timestamp":"2026-10-04T14:00:02Z","message":{"role":"user","content":[{"type":"text","text":"What environment variable controls strict mode in pkg/client/retry.go?"}]}}
+{"type":"message","id":"e5a1","parentId":"e5u1","timestamp":"2026-10-04T14:00:03Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"e5c1","name":"read","arguments":{"path":"pkg/client/env.go"}}],"usage":{"input":100,"output":15,"totalTokens":115}}}
+{"type":"message","id":"e5t1","parentId":"e5a1","timestamp":"2026-10-04T14:00:04Z","message":{"role":"toolResult","toolCallId":"e5c1","toolName":"read","content":[{"type":"text","text":"// Strict mode flag read by pkg/client/retry.go:\nconst StrictBackoffEnv = \"ACME_STRICT_BACKOFF\"\n// Default in production: ACME_STRICT_BACKOFF=true"}],"isError":false}}
+{"type":"message","id":"e5a2","parentId":"e5t1","timestamp":"2026-10-04T14:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Set ACME_STRICT_BACKOFF=true to enable strict mode for pkg/client/retry.go."}],"usage":{"input":140,"output":20,"totalTokens":160}}}
+{"type":"session_info","id":"e5i1","parentId":"e5a2","timestamp":"2026-10-04T14:00:06Z","name":"Strict backoff environment flag"}
