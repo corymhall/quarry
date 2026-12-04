@@ -274,12 +274,23 @@ func TestItemsAndReadRoundTrip(t *testing.T) {
 		t.Fatalf("read = %#v", read)
 	}
 
+	readTextOut, err := executeCLI(t, catalog, "read", path, "--item", listed.Items[0].ID, "--format", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readTextOut), "Position: 1\n") {
+		t.Fatalf("read text missing Position header:\n%s", readTextOut)
+	}
+
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
 		{args: []string{"items"}, want: "accepts 1 arg"},
 		{args: []string{"items", path, "--turn", "0"}, want: "--turn must be greater than zero"},
+		{args: []string{"items", path, "--from-position", "0"}, want: "--from-position must be greater than zero"},
+		{args: []string{"items", path, "--to-position", "0"}, want: "--to-position must be greater than zero"},
+		{args: []string{"items", path, "--from-position", "5", "--to-position", "3"}, want: "from-position must not exceed to-position"},
 		{args: []string{"items", path, "--turn", "1", "--from-turn", "1"}, want: "none of the others can be"},
 		{args: []string{"items", path, "--from-turn", "3", "--to-turn", "2"}, want: "from-turn must not exceed to-turn"},
 		{args: []string{"items", path, "--field", "unknown"}, want: "unknown item field"},
@@ -287,6 +298,9 @@ func TestItemsAndReadRoundTrip(t *testing.T) {
 		{args: []string{"items", path, "--preview-chars", "0"}, want: "item limits must be greater than zero"},
 		{args: []string{"items", path, "--max-output-bytes", "511"}, want: "--max-output-bytes must be at least 512"},
 		{args: []string{"items", path, "--format", "yaml"}, want: "--format must be text or json"},
+		{args: []string{"search", path, "--query", "x", "--from-position", "0"}, want: "--from-position must be greater than zero"},
+		{args: []string{"search", path, "--query", "x", "--to-position", "0"}, want: "--to-position must be greater than zero"},
+		{args: []string{"search", path, "--query", "x", "--from-position", "5", "--to-position", "3"}, want: "from-position must not exceed to-position"},
 		{args: []string{"read"}, want: "accepts 1 arg"},
 		{args: []string{"read", path}, want: "at least one of the flags"},
 		{args: []string{"read", path, "--item", "x", "--entry", "y"}, want: "none of the others can be"},
@@ -300,6 +314,47 @@ func TestItemsAndReadRoundTrip(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("args %v: error = %v, want containing %q", tc.args, err, tc.want)
 		}
+	}
+}
+
+// TestPositionBoundsCLI checks --from-position and --to-position on items and
+// search, including text position display.
+func TestPositionBoundsCLI(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "positions.jsonl")
+	data := `{"type":"session","version":3,"id":"pos-cli","timestamp":"2026-08-14T12:00:00Z","cwd":"/work/test"}
+{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"needle first"}}
+{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"text","text":"needle shared"},{"type":"toolCall","id":"c1","name":"read","arguments":{"path":"needle"}}]}}
+{"type":"message","id":"a2","parentId":"a1","message":{"role":"assistant","content":"needle last"}}
+`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	catalog := session.NewCatalog(session.NewPiAdapter(dir))
+
+	itemsOut, err := executeCLI(t, catalog, "items", path, "--from-position", "2", "--to-position", "2", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed session.ItemsResult
+	if err := json.Unmarshal(itemsOut, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Items) != 2 || listed.Items[0].Position != 2 || listed.Items[1].Position != 2 {
+		t.Fatalf("listed = %#v", listed)
+	}
+
+	searched := mustSearchCLIJSON(t, catalog, "search", path, "--query", "needle", "--from-position", "2", "--to-position", "2", "--format", "json")
+	if len(searched.Matches) != 2 || searched.Matches[0].Position != 2 || searched.Matches[1].Position != 2 {
+		t.Fatalf("searched = %#v", searched)
+	}
+
+	searchText, err := executeCLI(t, catalog, "search", path, "--query", "needle", "--from-position", "2", "--to-position", "2", "--format", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(searchText), "· position 2") {
+		t.Fatalf("search text missing position 2:\n%s", searchText)
 	}
 }
 

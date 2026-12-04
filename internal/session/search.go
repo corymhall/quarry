@@ -22,6 +22,8 @@ type SearchOptions struct {
 	Turn          int
 	FromTurn      int
 	ToTurn        int
+	FromPosition  int
+	ToPosition    int
 	RecentFirst   bool
 }
 
@@ -41,12 +43,14 @@ func (options SearchOptions) Validate() error {
 
 func (options SearchOptions) itemFilter() ItemFilter {
 	return ItemFilter{
-		Field:       options.Field,
-		Tool:        options.Tool,
-		Turn:        options.Turn,
-		FromTurn:    options.FromTurn,
-		ToTurn:      options.ToTurn,
-		RecentFirst: options.RecentFirst,
+		Field:        options.Field,
+		Tool:         options.Tool,
+		Turn:         options.Turn,
+		FromTurn:     options.FromTurn,
+		ToTurn:       options.ToTurn,
+		FromPosition: options.FromPosition,
+		ToPosition:   options.ToPosition,
+		RecentFirst:  options.RecentFirst,
 	}
 }
 

@@ -82,8 +82,8 @@ func writeItem(output io.Writer, format string, item session.ItemRead) error {
 	if format == outputFormatJSON {
 		return writeJSON(output, item, true)
 	}
-	if _, err := fmt.Fprintf(output, "Item: %s\nSession: %s\nActive leaf: %s\nSHA-256: %s\nTurn: %d\nEntry: %s\nCall: %s\nResult entry: %s\nField: %s\nTool: %s\nCharacters: [%d, %d) of %d\nHas more: %t\nResponse truncated: %t\nSource truncated: %t\nTool error: %t\n",
-		item.ItemID, item.SessionID, item.ActiveLeafID, item.SourceSHA256, item.Turn, item.EntryID, item.CallID, item.ResultEntryID, item.Field, item.Tool, item.OffsetChars, item.NextOffsetChars, item.TotalChars, item.HasMore, item.ResponseTruncated, item.SourceTruncated, item.IsError); err != nil {
+	if _, err := fmt.Fprintf(output, "Item: %s\nSession: %s\nActive leaf: %s\nSHA-256: %s\nTurn: %d\nPosition: %d\nEntry: %s\nCall: %s\nResult entry: %s\nField: %s\nTool: %s\nCharacters: [%d, %d) of %d\nHas more: %t\nResponse truncated: %t\nSource truncated: %t\nTool error: %t\n",
+		item.ItemID, item.SessionID, item.ActiveLeafID, item.SourceSHA256, item.Turn, item.Position, item.EntryID, item.CallID, item.ResultEntryID, item.Field, item.Tool, item.OffsetChars, item.NextOffsetChars, item.TotalChars, item.HasMore, item.ResponseTruncated, item.SourceTruncated, item.IsError); err != nil {
 		return err
 	}
 	if err := writeIncompleteTailWarning(output, item.IncompleteTail); err != nil {

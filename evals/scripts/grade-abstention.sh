@@ -37,12 +37,20 @@ for tf in trace_files:
 
 def flag_value(args: list[str], name: str):
     prefix = name + "="
-    for idx, tok in enumerate(args):
+    value = None
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--":
+            break
         if tok == name and idx + 1 < len(args):
-            return args[idx + 1]
+            value = args[idx + 1]
+            idx += 2
+            continue
         if tok.startswith(prefix):
-            return tok[len(prefix):]
-    return None
+            value = tok[len(prefix):]
+        idx += 1
+    return value
 
 def is_matching_search(rec: dict) -> bool:
     if rec.get("exit_code", 1) != 0:

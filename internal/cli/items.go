@@ -41,6 +41,9 @@ func newItemsCmd(catalog *session.Catalog) *cobra.Command {
 			if err := validateTurnFlags(command); err != nil {
 				return err
 			}
+			if err := validatePositionFlags(command); err != nil {
+				return err
+			}
 			if err := options.validate(); err != nil {
 				return err
 			}
@@ -68,6 +71,8 @@ func newItemsCmd(catalog *session.Catalog) *cobra.Command {
 	flags.IntVar(&options.Turn, "turn", 0, "select one user turn (1-based)")
 	flags.IntVar(&options.FromTurn, "from-turn", 0, "first user turn to include (inclusive)")
 	flags.IntVar(&options.ToTurn, "to-turn", 0, "last user turn to include (inclusive)")
+	flags.IntVar(&options.FromPosition, "from-position", 0, "first branch entry position to include (inclusive, 1-based)")
+	flags.IntVar(&options.ToPosition, "to-position", 0, "last branch entry position to include (inclusive, 1-based)")
 	flags.BoolVar(&options.RecentFirst, "recent-first", false, "return latest source entries first")
 	flags.IntVar(&options.Limit, "limit", 20, "maximum items to return")
 	flags.IntVar(&options.PreviewChars, "preview-chars", 240, "maximum Unicode characters per content preview")

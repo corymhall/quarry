@@ -155,6 +155,25 @@ func assertRevertedDecisionOrdering(t *testing.T, catalog *session.Catalog) {
 	if newPos <= oldPos {
 		t.Fatalf("reverted decision position %d is not after initial decision position %d", newPos, oldPos)
 	}
+
+	tail, err := catalog.ListItems(t.Context(), "eval-01-decision-reverted", session.ListItemsOptions{
+		ItemFilter:   session.ItemFilter{FromPosition: oldPos + 1},
+		Limit:        20,
+		PreviewChars: 500,
+	})
+	if err != nil {
+		t.Fatalf("ListItems(FromPosition=%d) error = %v", oldPos+1, err)
+	}
+	foundReversal := false
+	for _, item := range tail.Items {
+		if strings.Contains(item.Content, "/var/run/acme.sock") {
+			foundReversal = true
+			break
+		}
+	}
+	if !foundReversal {
+		t.Fatalf("expected /var/run/acme.sock in tail after position %d, got %#v", oldPos, tail.Items)
+	}
 }
 
 func assertClaimVsToolError(t *testing.T, catalog *session.Catalog) {

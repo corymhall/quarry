@@ -178,3 +178,145 @@ func TestItemResultOrdering(t *testing.T) {
 		t.Fatalf("recent %#v, %v", recent, err)
 	}
 }
+
+// TestPositionBoundsAndSharedEntryPosition checks inclusive position bounds
+// across multiple fields sharing one entry position.
+func TestPositionBoundsAndSharedEntryPosition(t *testing.T) {
+	dir := t.TempDir()
+	path := writePiFixture(t, dir)
+	appendSessionBytes(t, path, []byte(`{"type":"message","id":"u-pos","parentId":"info0001","message":{"role":"user","content":"posmarker before"}}
+{"type":"message","id":"a-shared","parentId":"u-pos","message":{"role":"assistant","content":[{"type":"text","text":"posmarker shared text"},{"type":"toolCall","id":"c-shared-1","name":"bash","arguments":{"command":"posmarker shared 1"}},{"type":"toolCall","id":"c-shared-2","name":"read","arguments":{"path":"posmarker-shared-2"}}]}}
+{"type":"message","id":"a-after","parentId":"a-shared","message":{"role":"assistant","content":"posmarker after"}}
+`))
+	catalog := NewCatalog(NewPiAdapter(dir))
+	allShared, err := catalog.ListItems(t.Context(), path, ListItemsOptions{
+		ItemFilter:   ItemFilter{FromTurn: 3},
+		Limit:        100,
+		PreviewChars: 100,
+	})
+	if err != nil || len(allShared.Items) != 5 {
+		t.Fatalf("allShared = %#v, %v", allShared, err)
+	}
+	sharedPos := allShared.Items[1].Position
+	for _, item := range allShared.Items[1:4] {
+		if item.EntryID != "a-shared" || item.Position != sharedPos {
+			t.Fatalf("expected shared entry at position %d, got %#v", sharedPos, item)
+		}
+	}
+
+	assertPositionFilterCases(t, catalog, path, sharedPos)
+	assertPositionValidationErrors(t, catalog, path)
+}
+
+func assertPositionFilterCases(t *testing.T, catalog *Catalog, path string, sharedPos int) {
+	t.Helper()
+
+	cases := []struct {
+		name   string
+		filter ItemFilter
+		want   []string
+	}{
+		{
+			name:   "exact shared position",
+			filter: ItemFilter{FromPosition: sharedPos, ToPosition: sharedPos},
+			want:   []string{"a-shared:assistant", "a-shared:tool_arguments:c-shared-1", "a-shared:tool_arguments:c-shared-2"},
+		},
+		{
+			name:   "exact shared position reversed",
+			filter: ItemFilter{FromPosition: sharedPos, ToPosition: sharedPos, RecentFirst: true},
+			want:   []string{"a-shared:tool_arguments:c-shared-2", "a-shared:tool_arguments:c-shared-1", "a-shared:assistant"},
+		},
+		{
+			name:   "tail from shared position",
+			filter: ItemFilter{FromPosition: sharedPos},
+			want:   []string{"a-shared:assistant", "a-shared:tool_arguments:c-shared-1", "a-shared:tool_arguments:c-shared-2", "a-after:assistant"},
+		},
+		{
+			name:   "prefix up to shared position within turn 3",
+			filter: ItemFilter{Turn: 3, ToPosition: sharedPos},
+			want:   []string{"u-pos:user", "a-shared:assistant", "a-shared:tool_arguments:c-shared-1", "a-shared:tool_arguments:c-shared-2"},
+		},
+	}
+
+	for _, tc := range cases {
+		listed, err := catalog.ListItems(t.Context(), path, ListItemsOptions{
+			ItemFilter:   tc.filter,
+			Limit:        100,
+			PreviewChars: 100,
+		})
+		if err != nil {
+			t.Fatalf("%s ListItems error = %v", tc.name, err)
+		}
+		searched, err := catalog.Search(t.Context(), path, SearchOptions{
+			Query:        "posmarker",
+			Limit:        100,
+			ExcerptChars: 100,
+			Field:        tc.filter.Field,
+			Tool:         tc.filter.Tool,
+			Turn:         tc.filter.Turn,
+			FromTurn:     tc.filter.FromTurn,
+			ToTurn:       tc.filter.ToTurn,
+			FromPosition: tc.filter.FromPosition,
+			ToPosition:   tc.filter.ToPosition,
+			RecentFirst:  tc.filter.RecentFirst,
+		})
+		if err != nil {
+			t.Fatalf("%s Search error = %v", tc.name, err)
+		}
+		gotList := itemRefs(listed.Items)
+		gotSearch := matchRefs(searched.Matches)
+		if !slices.Equal(gotList, tc.want) || !slices.Equal(gotSearch, tc.want) {
+			t.Fatalf("%s list=%v search=%v, want %v", tc.name, gotList, gotSearch, tc.want)
+		}
+	}
+}
+
+func assertPositionValidationErrors(t *testing.T, catalog *Catalog, path string) {
+	t.Helper()
+
+	for _, filter := range []ItemFilter{
+		{FromPosition: -1},
+		{ToPosition: -1},
+		{FromPosition: 5, ToPosition: 3},
+	} {
+		if _, err := catalog.ListItems(t.Context(), path, ListItemsOptions{
+			ItemFilter:   filter,
+			Limit:        10,
+			PreviewChars: 100,
+		}); err == nil {
+			t.Fatalf("ListItems(%#v) expected error", filter)
+		}
+		if _, err := catalog.Search(t.Context(), path, SearchOptions{
+			Query:        "posmarker",
+			Limit:        10,
+			ExcerptChars: 100,
+			FromPosition: filter.FromPosition,
+			ToPosition:   filter.ToPosition,
+		}); err == nil {
+			t.Fatalf("Search(%#v) expected error", filter)
+		}
+	}
+}
+
+func itemRef(entryID, kind, callID string) string {
+	if callID != "" {
+		return entryID + ":" + kind + ":" + callID
+	}
+	return entryID + ":" + kind
+}
+
+func itemRefs(items []ItemPreview) []string {
+	refs := make([]string, 0, len(items))
+	for _, item := range items {
+		refs = append(refs, itemRef(item.EntryID, item.Kind, item.CallID))
+	}
+	return refs
+}
+
+func matchRefs(matches []SearchMatch) []string {
+	refs := make([]string, 0, len(matches))
+	for _, match := range matches {
+		refs = append(refs, itemRef(match.EntryID, match.Field, match.CallID))
+	}
+	return refs
+}

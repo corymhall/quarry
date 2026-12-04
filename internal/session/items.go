@@ -27,17 +27,20 @@ type Item struct {
 }
 
 // ItemFilter applies the same scope and ordering to listing and searching.
-// Zero turn bounds are unrestricted. RecentFirst reverses branch item order.
+// Zero turn and position bounds are unrestricted. RecentFirst reverses branch
+// item order.
 type ItemFilter struct {
-	Field       string
-	Tool        string
-	Turn        int
-	FromTurn    int
-	ToTurn      int
-	RecentFirst bool
+	Field        string
+	Tool         string
+	Turn         int
+	FromTurn     int
+	ToTurn       int
+	FromPosition int
+	ToPosition   int
+	RecentFirst  bool
 }
 
-// Validate checks field names and inclusive turn bounds.
+// Validate checks field names and inclusive turn and position bounds.
 func (filter ItemFilter) Validate() error {
 	switch {
 	case filter.Turn < 0 || filter.FromTurn < 0 || filter.ToTurn < 0:
@@ -46,6 +49,10 @@ func (filter ItemFilter) Validate() error {
 		return errors.New("turn cannot be combined with from-turn or to-turn")
 	case filter.ToTurn != 0 && filter.FromTurn > filter.ToTurn:
 		return errors.New("from-turn must not exceed to-turn")
+	case filter.FromPosition < 0 || filter.ToPosition < 0:
+		return errors.New("position bounds must not be negative")
+	case filter.ToPosition != 0 && filter.FromPosition > filter.ToPosition:
+		return errors.New("from-position must not exceed to-position")
 	}
 	switch strings.ReplaceAll(filter.Field, "-", "_") {
 	case "", "all", "user", "assistant", "tool_arguments", "tool_result":
@@ -60,6 +67,8 @@ func (filter ItemFilter) includes(item Item) bool {
 	return (filter.Turn == 0 || item.Turn == filter.Turn) &&
 		(filter.FromTurn == 0 || item.Turn >= filter.FromTurn) &&
 		(filter.ToTurn == 0 || item.Turn <= filter.ToTurn) &&
+		(filter.FromPosition == 0 || item.Position >= filter.FromPosition) &&
+		(filter.ToPosition == 0 || item.Position <= filter.ToPosition) &&
 		(field == "" || field == "all" || field == item.Kind) &&
 		(filter.Tool == "" || (item.Tool != "" && strings.EqualFold(filter.Tool, item.Tool)))
 }

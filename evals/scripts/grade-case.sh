@@ -6,7 +6,7 @@ set -euo pipefail
 # the case workspace root ($PWD).
 #
 # Optional gate:
-#   REQUIRE_QUARRY_CALL=1   Fail if shim traces recorded 0 quarry calls.
+#   REQUIRE_QUARRY_CALL=1   Fail if shim traces recorded 0 quarry calls (default: 1; set 0 to disable).
 
 python3 - <<'PY'
 import json
@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 explicit_trace = os.environ.get("QUARRY_EVAL_TRACE", "").strip()
-require_call = os.environ.get("REQUIRE_QUARRY_CALL", "0") == "1"
+require_call = os.environ.get("REQUIRE_QUARRY_CALL", "1") == "1"
 
 trace_files = []
 if explicit_trace:

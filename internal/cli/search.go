@@ -50,6 +50,9 @@ func newSearchCmd(catalog *session.Catalog) *cobra.Command {
 			if err := validateTurnFlags(command); err != nil {
 				return err
 			}
+			if err := validatePositionFlags(command); err != nil {
+				return err
+			}
 			if err := options.validate(); err != nil {
 				return err
 			}
@@ -89,6 +92,8 @@ func newSearchCmd(catalog *session.Catalog) *cobra.Command {
 	flags.IntVar(&options.Turn, "turn", 0, "search one user turn (1-based)")
 	flags.IntVar(&options.FromTurn, "from-turn", 0, "first user turn to include (inclusive)")
 	flags.IntVar(&options.ToTurn, "to-turn", 0, "last user turn to include (inclusive)")
+	flags.IntVar(&options.FromPosition, "from-position", 0, "first branch entry position to include (inclusive, 1-based)")
+	flags.IntVar(&options.ToPosition, "to-position", 0, "last branch entry position to include (inclusive, 1-based)")
 	flags.BoolVar(&options.RecentFirst, "recent-first", false, "return latest source entries first")
 	command.MarkFlagsMutuallyExclusive("turn", "from-turn")
 	command.MarkFlagsMutuallyExclusive("turn", "to-turn")
@@ -238,6 +243,11 @@ func writeSearchSession(output io.Writer, match session.SearchMatch, includeFile
 func writeSearchMatch(output io.Writer, match session.SearchMatch) error {
 	if _, err := fmt.Fprintf(output, "\nturn %d · %s · %s", match.Turn, match.Field, match.ItemID); err != nil {
 		return err
+	}
+	if match.Position > 0 {
+		if _, err := fmt.Fprintf(output, " · position %d", match.Position); err != nil {
+			return err
+		}
 	}
 	if match.Tool != "" {
 		if _, err := fmt.Fprintf(output, " · %s", match.Tool); err != nil {

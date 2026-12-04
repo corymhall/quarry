@@ -54,11 +54,12 @@ ln -sf "$PWD/evals/scripts/quarry-shim.sh" evals/runs/bin/quarry
 export PATH="$PWD/evals/runs/bin:$PATH"
 export QUARRY_BIN="$PWD/bin/quarry"
 export QUARRY_EVAL_CORPUS="$PWD/evals/public/corpus"
-export REQUIRE_QUARRY_CALL=1
 
 mise exec -- skill-up validate evals/eval.yaml
 mise exec -- skill-up run evals/eval.yaml --output-dir evals/runs/public
 ```
+
+(`REQUIRE_QUARRY_CALL` defaults to `1` in `evals/scripts/grade-case.sh`; set `REQUIRE_QUARRY_CALL=0` only when allowing zero-call runs.)
 
 To run an A/B comparison with vs. without `SKILL.md`:
 

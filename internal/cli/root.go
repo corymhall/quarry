@@ -64,7 +64,15 @@ func validateAgent(catalog *session.Catalog, agent string) error {
 }
 
 func validateTurnFlags(command *cobra.Command) error {
-	for _, name := range []string{"turn", "from-turn", "to-turn"} {
+	return validatePositiveChangedFlags(command, "turn", "from-turn", "to-turn")
+}
+
+func validatePositionFlags(command *cobra.Command) error {
+	return validatePositiveChangedFlags(command, "from-position", "to-position")
+}
+
+func validatePositiveChangedFlags(command *cobra.Command, names ...string) error {
+	for _, name := range names {
 		value, err := command.Flags().GetInt(name)
 		if err != nil {
 			return err
