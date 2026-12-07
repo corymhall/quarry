@@ -98,7 +98,12 @@ func (entry codexSessionEntry) Header() (SessionHeader, error) {
 	if err != nil {
 		return SessionHeader{}, err
 	}
-	return decodeCodexHeader(line)
+	header, err := decodeCodexHeader(line)
+	if err != nil {
+		return SessionHeader{}, err
+	}
+	header.FilePath = entry.path
+	return header, nil
 }
 
 func (entry codexSessionEntry) Read(ctx context.Context) (*Detail, error) {
@@ -127,6 +132,7 @@ type codexPayload struct {
 	Usage         codexUsage      `json:"usage"`
 	ResponseID    string          `json:"response_id"`
 	NumTurns      int             `json:"num_turns"`
+	Source        json.RawMessage `json:"source"`
 	Git           *struct {
 		RepositoryURL string `json:"repository_url"`
 	} `json:"git"`
@@ -174,12 +180,30 @@ func codexHeaderFromPayload(record codexRecord, meta codexPayload) (SessionHeade
 		repoURL = meta.Git.RepositoryURL
 	}
 	return SessionHeader{
-		ID:        meta.ID,
-		Agent:     codexAgent,
-		CWD:       meta.CWD,
-		RepoURL:   repoURL,
-		StartedAt: record.Timestamp,
+		ID:         meta.ID,
+		Agent:      codexAgent,
+		CWD:        meta.CWD,
+		RepoURL:    repoURL,
+		StartedAt:  record.Timestamp,
+		IsSubagent: isCodexSubagentSource(meta.Source),
 	}, nil
+}
+
+func isCodexSubagentSource(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return false
+	}
+	var label string
+	if err := json.Unmarshal([]byte(trimmed), &label); err == nil {
+		return strings.EqualFold(label, "subagent")
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &obj); err == nil {
+		_, ok := obj["subagent"]
+		return ok
+	}
+	return false
 }
 
 func parseCodexSession(ctx context.Context, path string, titles *codexTitleCache) (*Detail, error) {

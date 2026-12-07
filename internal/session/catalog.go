@@ -13,12 +13,19 @@ import (
 // Catalog discovers, searches, and reads local coding-agent sessions across
 // registered agent adapters.
 type Catalog struct {
-	adapters []AgentAdapter
+	adapters      []AgentAdapter
+	repoCachePath string
 }
 
 // NewCatalog returns a catalog backed by the given agent adapters.
 func NewCatalog(adapters ...AgentAdapter) *Catalog {
 	return &Catalog{adapters: adapters}
+}
+
+// SetRepoCachePath sets the path used to persist observed directory mappings
+// across scans. Passing an empty string disables persistent caching.
+func (catalog *Catalog) SetRepoCachePath(path string) {
+	catalog.repoCachePath = path
 }
 
 // DefaultCatalog returns a catalog configured for the standard local agent
@@ -27,12 +34,22 @@ func NewCatalog(adapters ...AgentAdapter) *Catalog {
 func DefaultCatalog() *Catalog {
 	home, _ := os.UserHomeDir()
 	data := envPath("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
-	return NewCatalog(
+	var cachePath string
+	if value, ok := os.LookupEnv(RepoCachePathEnv); ok {
+		cachePath = value
+	} else if cacheHome := os.Getenv("XDG_CACHE_HOME"); cacheHome != "" {
+		cachePath = filepath.Join(cacheHome, "quarry", "repo-cache.json")
+	} else if home != "" {
+		cachePath = filepath.Join(home, ".cache", "quarry", "repo-cache.json")
+	}
+	catalog := NewCatalog(
 		NewPiAdapter(envPath(PiSessionsDirEnv, filepath.Join(home, ".pi", "agent", "sessions"))),
 		NewCodexAdapter(envPath(CodexDirEnv, envPath("CODEX_HOME", filepath.Join(home, ".codex")))),
 		NewOpenCodeAdapter(envPath(OpenCodeDBEnv, filepath.Join(data, "opencode", "opencode.db"))),
 		NewAgyAdapter(envPath(AgyDirEnv, filepath.Join(home, ".gemini", "antigravity-cli"))),
 	)
+	catalog.SetRepoCachePath(cachePath)
+	return catalog
 }
 
 func envPath(name, fallback string) string {
@@ -167,6 +184,9 @@ func matchEntriesByID(ctx context.Context, entries []SessionEntry, reference str
 			if firstErr == nil {
 				firstErr = fmt.Errorf("read session header %s: %w", entry.Reference(), err)
 			}
+			continue
+		}
+		if header.IsSubagent {
 			continue
 		}
 		if header.ID == reference || strings.HasPrefix(header.ID, reference) {

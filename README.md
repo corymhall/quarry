@@ -37,6 +37,8 @@ Default locations and overrides:
 | OpenCode v2 | `$XDG_DATA_HOME/opencode/opencode.db`, with `~/.local/share` as the default data home | `QUARRY_OPENCODE_DB` |
 | agy | `~/.gemini/antigravity-cli` (`brain/<id>/.system_generated/logs/` and `conversation_summaries.db`) | `QUARRY_AGY_DIR` (supports `:`-separated directories) |
 
+Repository identity cache: `$XDG_CACHE_HOME/quarry/repo-cache.json` (defaults to `~/.cache/quarry/repo-cache.json`; override or set to `""` to disable via `QUARRY_REPO_CACHE`).
+
 Overrides change only the named source. For a frozen Pi corpus, select Pi explicitly.
 
 ```sh
@@ -53,7 +55,16 @@ quarry search --repo /path/to/repo --query microvm
 
 `--repo` accepts a Git repository path (including a worktree or a subdirectory) or a repository name. Paths compare canonical Git common directories, so they include linked worktrees outside the main repository directory and exclude unrelated repositories with the same name. Git must be installed. Use `./name` to select a relative path explicitly.
 
-Names match the Git common directory's repository name. For compatibility, when Git identity is unavailable, names fall back to a recorded Git remote URL or the saved working directory's basename. Names can select multiple unrelated repositories; use a path for precise selection. When a session's saved working directory has been deleted (for example a removed nested worktree under `<repo>/.worktrees/<branch>`), `--repo` checks the nearest existing ancestor directory for a Git repository and, if still unresolved, falls back to any recorded Git remote URL (such as Codex's `git.repository_url`). Sessions whose deleted directories still cannot be matched to a repository are excluded by `list` and reported as `unresolved_repository` by cross-session `search`.
+Names match the Git common directory's repository name. For compatibility, when Git identity is unavailable, names fall back to a recorded Git remote URL or the saved working directory's basename (inferring the repository name before `.worktrees/` when missing). Names can select multiple unrelated repositories; use a path for precise selection.
+
+When a session's saved working directory has been deleted, `--repo` resolves membership in order:
+
+1. Cached Git identity (`QUARRY_REPO_CACHE`), matching either the recorded Git common directory or a normalized Git remote URL (so moved or re-cloned repositories still match).
+2. Nearest existing ancestor directory (covering deleted nested worktrees under `<repo>/.worktrees/<branch>`).
+3. Recorded Git remote URLs in session metadata (such as Codex's `git.repository_url`).
+4. Deleted-path heuristic comparing the inferred repository directory name against the target repository's directory name and remote repository names: exact matches are included, clearly unrelated deleted repositories are excluded, and ambiguous prefix siblings (such as `<repo>-foo`) remain `unresolved_repository`.
+
+`--since` and `--until` pre-filter out-of-window sessions before repository resolution so older deleted checkouts do not trigger unresolved-repository warnings. `agy` sessions whose `conversation_summaries.db` entry records no workspace (`workspace_uris` empty) are excluded as `not_repository` rather than `unresolved_repository`. Subagent sessions (`agy` child/system-led sessions, Codex `source` subagents, and OpenCode sessions with `parent_id`) are skipped by catalog scans and ID lookups (Pi `/fork` sessions with `parentSession` remain included).
 
 `--cwd` matches one exact normalized absolute directory. `--cwd-tree` matches that directory and its descendants, not sibling path prefixes. These directory filters do not resolve symlinks. Scope filters combine with AND.
 
@@ -130,7 +141,7 @@ The source SHA-256 covers the observed bytes, including any ignored partial tail
 
 Codex reads response items rather than their event mirrors, preventing duplicate messages. Function calls and custom tool calls retain their paired results. Custom tool inputs are JSON strings. Token records are preferred over legacy token-count events when present, avoiding double counting. Reasoning, images, and compaction summaries are excluded from searchable visible text.
 
-Antigravity CLI (`agy`) prefers `transcript_full.jsonl` and falls back to `transcript.jsonl` (marking `source_truncated` when `content` or `tool_calls` were truncated). Titles, workspace working directories, and parent conversation links are read from `conversation_summaries.db` when available; missing or unreadable summary metadata does not hide transcript evidence. Model thinking blocks and checkpoint compaction summaries are excluded from searchable visible text, while checkpoint token usage is preserved. Subagent sessions without user inputs use their initial system assignment as the starting turn without turning later system notifications into user turns.
+Antigravity CLI (`agy`) prefers `transcript_full.jsonl` and falls back to `transcript.jsonl` (marking `source_truncated` when `content` or `tool_calls` were truncated). Titles and workspace working directories are read from `conversation_summaries.db` when available; missing or unreadable summary metadata does not hide top-level transcript evidence. Model thinking blocks and checkpoint compaction summaries are excluded from searchable visible text, while checkpoint token usage is preserved. Subagent sessions are excluded from catalog scans and ID lookups.
 
 ## Test
 

@@ -75,7 +75,8 @@ func TestSearchAcrossReportsSkippedFiles(t *testing.T) {
 	main, _, _ := scopeRepositories(t)
 	corpus := t.TempDir()
 	writeScopedFixture(t, corpus, "valid", main)
-	writeScopedFixture(t, corpus, "missing", filepath.Join(t.TempDir(), "removed-worktree"))
+	writeScopedFixture(t, corpus, "missing", filepath.Join(t.TempDir(), "toolkit-removed-worktree"))
+	writeScopedFixture(t, corpus, "unrelated-missing", filepath.Join(t.TempDir(), "other-repo"))
 	writeScopedFixture(t, corpus, "non-repository", t.TempDir())
 	if err := os.WriteFile(filepath.Join(corpus, "corrupt.jsonl"), []byte("invalid\n"), 0o600); err != nil {
 		t.Fatal(err)

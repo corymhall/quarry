@@ -2,12 +2,14 @@ package session
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 func runScopeGit(t *testing.T, directory string, args ...string) {
@@ -116,7 +118,7 @@ func TestRepositoryScopeSymlinkAndEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "not-a-repository"))
-	scope, err := newSessionScope(t.Context(), ListFilter{Repository: alias})
+	scope, err := newSessionScope(t.Context(), ListFilter{Repository: alias}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +138,7 @@ func TestDirectoryTreeDoesNotMatchSiblingPrefix(t *testing.T) {
 		{ListFilter{CWD: "."}, ""},
 		{ListFilter{CWDTree: "."}, ""},
 	} {
-		scope, err := newSessionScope(t.Context(), tc.filter)
+		scope, err := newSessionScope(t.Context(), tc.filter, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -256,5 +258,224 @@ func TestNormalizeGitRemoteURL(t *testing.T) {
 		if got := normalizeGitRemoteURL(tc.raw); got != tc.want {
 			t.Fatalf("normalizeGitRemoteURL(%q) = %q, want %q", tc.raw, got, tc.want)
 		}
+	}
+}
+
+// TestRepositoryScopeCachePersistsDeletedWorktreesAndMovedRepos checks that
+// cached Git common-dir, remote URL, and non-repo entries resolve sessions
+// after their directories are deleted or a repo is re-cloned elsewhere.
+//
+//nolint:gocognit // Exercises cache creation, deletion recovery, re-clone matching, and env overrides.
+func TestRepositoryScopeCachePersistsDeletedWorktreesAndMovedRepos(t *testing.T) {
+	main, _, external := scopeRepositories(t)
+	runScopeGit(t, main, "remote", "add", "origin", "https://github.com/org/toolkit.git")
+
+	scratchDir := filepath.Join(t.TempDir(), "scratch-note")
+	if err := os.MkdirAll(scratchDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	movedClone := filepath.Join(t.TempDir(), "moved-checkout")
+	if err := os.MkdirAll(movedClone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runScopeGit(t, movedClone, "init", "--quiet")
+	runScopeGit(t, movedClone, "remote", "add", "origin", "https://github.com/org/toolkit.git")
+
+	corpus := t.TempDir()
+	writeScopedFixture(t, corpus, "live", main)
+	writeScopedFixture(t, corpus, "deleted-ext", external)
+	writeScopedFixture(t, corpus, "deleted-scratch", scratchDir)
+	writeScopedFixture(t, corpus, "deleted-moved", movedClone)
+
+	cachePath := filepath.Join(t.TempDir(), "quarry", "repo-cache.json")
+	catalog := NewCatalog(NewPiAdapter(corpus))
+	catalog.SetRepoCachePath(cachePath)
+
+	// Warm the cache while directories still exist on disk.
+	if _, err := catalog.SearchAcross(t.Context(), ListFilter{Repository: main}, SearchOptions{Query: "session", Limit: 10, ExcerptChars: 80}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cachePath); err != nil {
+		t.Fatalf("expected repo cache file at %s: %v", cachePath, err)
+	}
+
+	// Delete the external worktree, scratch directory, and moved checkout.
+	runScopeGit(t, main, "worktree", "remove", "--force", external)
+	if err := os.RemoveAll(scratchDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(movedClone); err != nil {
+		t.Fatal(err)
+	}
+
+	after, err := catalog.SearchAcross(t.Context(), ListFilter{Repository: main}, SearchOptions{Query: "session", Limit: 20, ExcerptChars: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Scope.SessionsSearched != 3 || after.Scope.ExcludedNonRepository != 1 || after.Scope.UnresolvedRepository != 0 {
+		t.Fatalf("after deletion scope = %+v, want searched=3 non_repo=1 unresolved=0", after.Scope)
+	}
+
+	// A fresh re-clone with the same normalized remote URL still matches the
+	// deleted moved checkout via cached remote URLs even though common_dir differs.
+	recloned := filepath.Join(t.TempDir(), "fresh-clone")
+	if err := os.MkdirAll(recloned, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runScopeGit(t, recloned, "init", "--quiet")
+	runScopeGit(t, recloned, "remote", "add", "origin", "git@github.com:org/Toolkit.git")
+
+	reclonedRes, err := catalog.SearchAcross(t.Context(), ListFilter{Repository: recloned}, SearchOptions{Query: "session", Limit: 20, ExcerptChars: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Deleted external and moved checkouts match via cached remote URLs; live
+	// main still resolves on disk with its own common_dir so it is not conflated.
+	if reclonedRes.Scope.SessionsSearched != 2 || reclonedRes.Scope.UnresolvedRepository != 0 {
+		t.Fatalf("recloned scope = %+v, want searched=2 unresolved=0", reclonedRes.Scope)
+	}
+
+	// DefaultCatalog honors QUARRY_REPO_CACHE (including empty string to disable).
+	customCache := filepath.Join(t.TempDir(), "custom-cache.json")
+	t.Setenv(RepoCachePathEnv, customCache)
+	if def := DefaultCatalog(); def.repoCachePath != customCache {
+		t.Fatalf("DefaultCatalog().repoCachePath = %q, want %q", def.repoCachePath, customCache)
+	}
+	t.Setenv(RepoCachePathEnv, "")
+	if def := DefaultCatalog(); def.repoCachePath != "" {
+		t.Fatalf("DefaultCatalog().repoCachePath = %q, want empty when QUARRY_REPO_CACHE=\"\"", def.repoCachePath)
+	}
+}
+
+// TestRepositoryScopeDeletedHeuristic checks path-name heuristic classification
+// for cache-missed deleted directories: exact/remote-name matches, ambiguous
+// prefix siblings, unrelated repos, and --repo name inference for deleted
+// .worktrees paths.
+//
+//nolint:gocognit // Covers exact, remote, ambiguous, unrelated, and name-mode cases.
+func TestRepositoryScopeDeletedHeuristic(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	main := filepath.Join(root, "aws-native")
+	if err := os.Mkdir(main, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runScopeGit(t, main, "init", "--quiet")
+	runScopeGit(t, main, "remote", "add", "origin", "git@github.com:pulumi/pulumi-aws-native.git")
+
+	deletedParent := filepath.Join(t.TempDir(), "missing-root")
+	corpus := t.TempDir()
+	writeScopedFixture(t, corpus, "match-direct", filepath.Join(deletedParent, "aws-native"))
+	writeScopedFixture(t, corpus, "match-remote-wt", filepath.Join(deletedParent, "pulumi-aws-native", ".worktrees", "fix-bug"))
+	writeScopedFixture(t, corpus, "ambig-prefix", filepath.Join(deletedParent, "aws-native-fork"))
+	writeScopedFixture(t, corpus, "ambig-dot", filepath.Join(deletedParent, "pulumi-aws-native.bak"))
+	writeScopedFixture(t, corpus, "unrelated", filepath.Join(deletedParent, "pulumi-fastly", ".worktrees", "feat"))
+
+	catalog := NewCatalog(NewPiAdapter(corpus))
+	result, err := catalog.SearchAcross(t.Context(), ListFilter{Repository: main}, SearchOptions{Query: "session", Limit: 20, ExcerptChars: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Scope.SessionsSearched != 2 || result.Scope.UnresolvedRepository != 2 {
+		t.Fatalf("scope = %+v, want searched=2 unresolved=2", result.Scope)
+	}
+
+	seen := make(map[string]bool)
+	for _, match := range result.Matches {
+		seen[match.SessionID] = true
+	}
+	if !seen["match-direct"] || !seen["match-remote-wt"] || len(seen) != 2 {
+		t.Fatalf("matched sessions = %v, want match-direct and match-remote-wt", seen)
+	}
+
+	// Name mode infers deleted repo name before .worktrees rather than branch name.
+	byName, err := catalog.List(t.Context(), ListFilter{Repository: "pulumi-aws-native"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byName) != 1 || byName[0].ID != "match-remote-wt" {
+		t.Fatalf("byName = %+v, want only match-remote-wt", byName)
+	}
+}
+
+// TestRepositoryScopeTimePreFilterSkipsUnresolved checks that --since and
+// --until filter out-of-window sessions before repository resolution so old
+// deleted directories do not trigger unresolved-repository warnings.
+//
+//nolint:gocognit // Verifies Pi JSONL tail peek and OpenCode DB time_updated pre-filtering.
+func TestRepositoryScopeTimePreFilterSkipsUnresolved(t *testing.T) {
+	t.Parallel()
+
+	main, _, _ := scopeRepositories(t)
+	corpus := t.TempDir()
+	deletedRoot := t.TempDir()
+
+	writeTimestampedPi := func(id, cwd, startedAt, lastMsgAt string) {
+		t.Helper()
+		content := `{"type":"session","version":3,"id":"` + id + `","timestamp":"` + startedAt + `","cwd":"` + filepath.ToSlash(cwd) + `"}` + "\n" +
+			`{"type":"message","id":"m1","parentId":null,"timestamp":"` + lastMsgAt + `","message":{"role":"user","content":"needle"}}` + "\n"
+		writeFormatFile(t, filepath.Join(corpus, id+".jsonl"), content)
+	}
+
+	// Ambiguous deleted name "toolkit-old" before --since should be skipped by pre-filter.
+	writeTimestampedPi("old-ambig", filepath.Join(deletedRoot, "toolkit-old"), "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z")
+	// Ambiguous deleted name "toolkit-future" after --until should be skipped by pre-filter.
+	writeTimestampedPi("future-ambig", filepath.Join(deletedRoot, "toolkit-future"), "2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z")
+	// Session started before --since whose latest message is inside the window must still match.
+	writeTimestampedPi("spanning", main, "2026-01-01T00:00:00Z", "2026-09-15T00:00:00Z")
+
+	// OpenCode session with old time_updated in an ambiguous deleted dir must also be pre-filtered.
+	ocPath := filepath.Join(t.TempDir(), "opencode.db")
+	db, err := sql.Open("sqlite", ocPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	janCreated := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	janUpdated := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).UnixMilli()
+	for _, query := range []string{
+		`CREATE TABLE session_v2 (id TEXT, directory TEXT, title TEXT, parent_id TEXT, time_created INTEGER, time_updated INTEGER, revert TEXT)`,
+		`CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)`,
+	} {
+		if _, err := db.Exec(query); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(
+		`INSERT INTO session_v2 VALUES (?, ?, ?, NULL, ?, ?, NULL)`,
+		"oc_old", filepath.ToSlash(filepath.Join(deletedRoot, "toolkit-oc-old")), "Old OC", janCreated, janUpdated,
+	); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO session_message VALUES ('u1', 'oc_old', 'user', 1, ?, '{"text":"needle"}')`,
+		janCreated,
+	); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	since := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	until := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	catalog := NewCatalog(NewPiAdapter(corpus), NewOpenCodeAdapter(ocPath))
+	result, err := catalog.SearchAcross(t.Context(), ListFilter{
+		Repository: main,
+		Since:      &since,
+		Until:      &until,
+	}, SearchOptions{Query: "needle", Limit: 10, ExcerptChars: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Scope.SessionsSearched != 1 || result.Scope.UnresolvedRepository != 0 {
+		t.Fatalf("scope = %+v, want searched=1 unresolved=0", result.Scope)
+	}
+	if len(result.Matches) != 1 || result.Matches[0].SessionID != "spanning" {
+		t.Fatalf("matches = %+v, want only spanning", result.Matches)
 	}
 }

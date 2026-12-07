@@ -142,7 +142,7 @@ func listOpenCodeEntries(ctx context.Context, db *sql.DB, dbPath string) ([]Sess
 	if exists == 0 {
 		return nil, nil
 	}
-	rows, err := db.QueryContext(ctx, "SELECT id, directory, time_created FROM session_v2 ORDER BY id")
+	rows, err := db.QueryContext(ctx, "SELECT id, directory, time_created, coalesce(time_updated, 0), coalesce(parent_id, '') FROM session_v2 ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -151,12 +151,19 @@ func listOpenCodeEntries(ctx context.Context, db *sql.DB, dbPath string) ([]Sess
 	entries := make([]SessionEntry, 0)
 	for rows.Next() {
 		var header SessionHeader
-		var created int64
-		if err := rows.Scan(&header.ID, &header.CWD, &created); err != nil {
+		var created, updated int64
+		var parentID string
+		if err := rows.Scan(&header.ID, &header.CWD, &created, &updated, &parentID); err != nil {
 			return nil, err
+		}
+		if parentID != "" {
+			continue
 		}
 		header.Agent = openCodeAgent
 		header.StartedAt = time.UnixMilli(created).UTC().Format(time.RFC3339Nano)
+		if updated > 0 {
+			header.LastActivityAt = time.UnixMilli(updated).UTC()
+		}
 		entries = append(entries, openCodeSessionEntry{db: db, dbPath: dbPath, header: header})
 	}
 	return entries, rows.Err()

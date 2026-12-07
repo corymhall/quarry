@@ -244,3 +244,84 @@ func TestAgentSelectionSkipsOtherStores(t *testing.T) {
 		t.Fatal("corrupt selected database was silently ignored")
 	}
 }
+
+// TestSubagentExclusionCodexOpenCodeAndPiFork confirms Codex and OpenCode
+// subagent sessions are excluded from scans and ID lookups while Pi /fork
+// sessions with parentSession remain visible.
+//
+//nolint:gocognit // Verifies subagent exclusion across three adapters in one test.
+func TestSubagentExclusionCodexOpenCodeAndPiFork(t *testing.T) {
+	t.Parallel()
+
+	codexDir := t.TempDir()
+	sessionsDir := filepath.Join(codexDir, "sessions")
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFormatFile(t, filepath.Join(sessionsDir, "cli.jsonl"),
+		`{"type":"session_meta","timestamp":"2026-10-16T12:00:00Z","payload":{"id":"codex-cli","cwd":"/work/repo","source":"cli"}}`+"\n"+
+			`{"type":"response_item","timestamp":"2026-10-16T12:00:01Z","payload":{"type":"message","role":"user","content":"needle"}}`+"\n")
+	writeFormatFile(t, filepath.Join(sessionsDir, "sub-review.jsonl"),
+		`{"type":"session_meta","timestamp":"2026-10-16T12:00:00Z","payload":{"id":"codex-sub-review","cwd":"/work/repo","source":{"subagent":"review"}}}`+"\n"+
+			`{"type":"response_item","timestamp":"2026-10-16T12:00:01Z","payload":{"type":"message","role":"user","content":"needle"}}`+"\n")
+	writeFormatFile(t, filepath.Join(sessionsDir, "sub-spawn.jsonl"),
+		`{"type":"session_meta","timestamp":"2026-10-16T12:00:00Z","payload":{"id":"codex-sub-spawn","cwd":"/work/repo","source":{"subagent":{"thread_spawn":{"parent_thread_id":"codex-cli"}}}}}`+"\n"+
+			`{"type":"response_item","timestamp":"2026-10-16T12:00:01Z","payload":{"type":"message","role":"user","content":"needle"}}`+"\n")
+
+	ocDB := openCodeFixture(t)
+	db, err := sql.Open("sqlite", ocDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		`INSERT INTO session_v2 VALUES ('ses_subagent','/work/project','Subagent task','ses_test',1200,2200,NULL)`,
+		`INSERT INTO session_message VALUES ('u_sub','ses_subagent','user',1,1200,'{"text":"needle"}')`,
+	} {
+		if _, err := db.Exec(query); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	piDir := t.TempDir()
+	writeFormatFile(t, filepath.Join(piDir, "parent.jsonl"),
+		`{"type":"session","version":3,"id":"pi-parent","timestamp":"2026-10-16T12:00:00Z","cwd":"/work/repo"}`+"\n"+
+			`{"type":"message","id":"m1","parentId":null,"message":{"role":"user","content":"needle"}}`+"\n")
+	writeFormatFile(t, filepath.Join(piDir, "fork.jsonl"),
+		`{"type":"session","version":3,"id":"pi-fork","timestamp":"2026-10-16T12:01:00Z","cwd":"/work/repo","parentSession":"pi-parent"}`+"\n"+
+			`{"type":"message","id":"m2","parentId":null,"message":{"role":"user","content":"needle"}}`+"\n")
+
+	catalog := NewCatalog(NewPiAdapter(piDir), NewCodexAdapter(codexDir), NewOpenCodeAdapter(ocDB))
+	listed, err := catalog.List(t.Context(), ListFilter{})
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	gotIDs := make(map[string]bool, len(listed))
+	for _, s := range listed {
+		gotIDs[s.ID] = true
+	}
+	for _, want := range []string{"codex-cli", "ses_test", "pi-parent", "pi-fork"} {
+		if !gotIDs[want] {
+			t.Fatalf("missing expected session %q in %v", want, gotIDs)
+		}
+	}
+	for _, unwanted := range []string{"codex-sub-review", "codex-sub-spawn", "ses_subagent"} {
+		if gotIDs[unwanted] {
+			t.Fatalf("unexpected subagent session %q in List()", unwanted)
+		}
+		if _, err := catalog.Get(t.Context(), unwanted); err == nil {
+			t.Fatalf("expected Get(%q) to fail for subagent", unwanted)
+		}
+	}
+
+	searched, err := catalog.SearchAcross(t.Context(), ListFilter{}, SearchOptions{Query: "needle", Limit: 10, ExcerptChars: 80})
+	if err != nil {
+		t.Fatalf("SearchAcross() error = %v", err)
+	}
+	if searched.Scope.SessionsSearched != 4 {
+		t.Fatalf("SessionsSearched = %d, want 4", searched.Scope.SessionsSearched)
+	}
+}

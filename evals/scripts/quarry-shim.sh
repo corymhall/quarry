@@ -33,6 +33,7 @@ if [ -n "${QUARRY_EVAL_CORPUS:-}" ]; then
     export QUARRY_OPENCODE_DB="$QUARRY_EVAL_CORPUS/opencode/opencode.db"
     export QUARRY_AGY_DIR="$QUARRY_EVAL_CORPUS/agy"
   fi
+  export QUARRY_REPO_CACHE="${QUARRY_REPO_CACHE:-}"
 fi
 
 TRACE_TARGET="${QUARRY_EVAL_TRACE:-$PWD/.quarry-eval-trace.jsonl}"

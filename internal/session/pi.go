@@ -100,7 +100,12 @@ func (entry piSessionEntry) Header() (SessionHeader, error) {
 	if err != nil {
 		return SessionHeader{}, err
 	}
-	return decodePiHeader(line)
+	header, err := decodePiHeader(line)
+	if err != nil {
+		return SessionHeader{}, err
+	}
+	header.FilePath = entry.path
+	return header, nil
 }
 
 func (entry piSessionEntry) Read(ctx context.Context) (*Detail, error) {

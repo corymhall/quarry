@@ -91,12 +91,16 @@ func scanAgyRoot(ctx context.Context, root string, seen map[string]struct{}) ([]
 		if _, exists := seen[id]; exists {
 			continue
 		}
+		meta := metadata[id]
+		if meta.parentSession != "" {
+			continue
+		}
 		path := agyTranscriptPath(filepath.Join(brainDir, id))
 		if path == "" {
 			continue
 		}
 		seen[id] = struct{}{}
-		entries = append(entries, agySessionEntry{id: id, path: path, meta: metadata[id]})
+		entries = append(entries, agySessionEntry{id: id, path: path, meta: meta})
 	}
 	return entries, nil
 }
@@ -160,6 +164,7 @@ type agyMetadata struct {
 	title         string
 	cwd           string
 	parentSession string
+	noWorkspace   bool
 }
 
 type agySessionEntry struct {
@@ -179,7 +184,12 @@ func (entry agySessionEntry) Header() (SessionHeader, error) {
 	if err != nil {
 		return SessionHeader{}, fmt.Errorf("decode agy header: %w", err)
 	}
-	return agyHeaderFromStep(entry.id, entry.meta, step)
+	header, err := agyHeaderFromStep(entry.id, entry.meta, step)
+	if err != nil {
+		return SessionHeader{}, err
+	}
+	header.FilePath = entry.path
+	return header, nil
 }
 
 func (entry agySessionEntry) Read(ctx context.Context) (*Detail, error) {
@@ -241,6 +251,8 @@ func agyHeaderFromStep(id string, meta agyMetadata, step agyStep) (SessionHeader
 		Name:          meta.title,
 		StartedAt:     step.CreatedAt,
 		ParentSession: meta.parentSession,
+		IsSubagent:    meta.parentSession != "" || step.Type == agyStepSystemMessage,
+		NoWorkspace:   meta.noWorkspace,
 	}, nil
 }
 
@@ -301,8 +313,6 @@ func parseAgySession(ctx context.Context, path, id string, meta agyMetadata) (*D
 
 type agyBuilder struct {
 	events       []transcriptEvent
-	hasUserInput bool
-	hasAssistant bool
 	pendingCalls []string
 }
 
@@ -345,7 +355,6 @@ func (builder *agyBuilder) add(step agyStep, lineNumber int) {
 
 	switch step.Type {
 	case agyStepUserInput:
-		builder.hasUserInput = true
 		builder.pendingCalls = nil
 		builder.events = append(builder.events, transcriptEvent{
 			ID:        entryID,
@@ -355,23 +364,8 @@ func (builder *agyBuilder) add(step agyStep, lineNumber int) {
 			Truncated: contentTruncated,
 		})
 	case agyStepSystemMessage:
-		// Subagent sessions have no USER_INPUT and begin with SYSTEM_MESSAGE
-		// assignments; once the assistant starts responding, later system
-		// messages are notifications and must not start new user turns.
-		if !builder.hasUserInput && !builder.hasAssistant {
-			builder.pendingCalls = nil
-			builder.events = append(builder.events, transcriptEvent{
-				ID:        entryID,
-				Timestamp: timestamp,
-				Kind:      eventUser,
-				Text:      extractAgySystemText(step.Content),
-				Truncated: contentTruncated,
-			})
-			return
-		}
 		builder.events = append(builder.events, transcriptEvent{ID: entryID, Timestamp: timestamp, Kind: eventOther})
 	case agyStepPlannerResponse:
-		builder.hasAssistant = true
 		builder.addPlanner(entryID, timestamp, step, contentTruncated)
 	case agyStepGeneric:
 		builder.addGeneric(entryID, timestamp, step, contentTruncated)
@@ -469,31 +463,6 @@ func extractAgyUserText(content string) string {
 	return strings.Trim(rest[:end], "\r\n")
 }
 
-// extractAgySystemText requires <SYSTEM_MESSAGE> at a line boundary because
-// agy's wrapper preamble mentions `<SYSTEM_MESSAGE>` inline on line 1.
-func extractAgySystemText(content string) string {
-	const closeTag = "</SYSTEM_MESSAGE>"
-	var rest string
-	switch {
-	case strings.HasPrefix(content, "<SYSTEM_MESSAGE>\n"):
-		rest = content[len("<SYSTEM_MESSAGE>\n"):]
-	case strings.HasPrefix(content, "<SYSTEM_MESSAGE>\r\n"):
-		rest = content[len("<SYSTEM_MESSAGE>\r\n"):]
-	default:
-		const marker = "\n<SYSTEM_MESSAGE>\n"
-		var ok bool
-		_, rest, ok = strings.Cut(content, marker)
-		if !ok {
-			return content
-		}
-	}
-	end := strings.LastIndex(rest, closeTag)
-	if end < 0 {
-		return content
-	}
-	return strings.Trim(rest[:end], "\r\n")
-}
-
 // loadAgyMetadata reads optional conversation titles, workspaces, and parent
 // links from conversation_summaries.db. Missing or unreadable metadata never
 // hides transcript evidence, while context cancellation still propagates.
@@ -531,40 +500,18 @@ func loadAgyMetadata(ctx context.Context, dbPath string) (map[string]agyMetadata
 		if err := rows.Scan(&id, &title, &urisRaw, &parent); err != nil {
 			break
 		}
+		cwd := firstAgyWorkspacePath(urisRaw)
 		metadata[id] = agyMetadata{
 			title:         title,
-			cwd:           firstAgyWorkspacePath(urisRaw),
+			cwd:           cwd,
 			parentSession: parent,
+			noWorkspace:   cwd == "",
 		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	inheritAgyParentCWDs(metadata)
 	return metadata, nil
-}
-
-func inheritAgyParentCWDs(metadata map[string]agyMetadata) {
-	for id, meta := range metadata {
-		if meta.cwd != "" || meta.parentSession == "" {
-			continue
-		}
-		seen := map[string]bool{id: true}
-		current := meta.parentSession
-		for current != "" && !seen[current] {
-			seen[current] = true
-			parent, ok := metadata[current]
-			if !ok {
-				break
-			}
-			if parent.cwd != "" {
-				meta.cwd = parent.cwd
-				metadata[id] = meta
-				break
-			}
-			current = parent.parentSession
-		}
-	}
 }
 
 func firstAgyWorkspacePath(raw string) string {

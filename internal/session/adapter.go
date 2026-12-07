@@ -1,6 +1,9 @@
 package session
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // AgentAdapter connects one coding-agent session store to Catalog.
 type AgentAdapter interface {
@@ -40,12 +43,15 @@ type SessionHeader struct {
 	RepoURL        string
 	Name           string
 	StartedAt      string
+	LastActivityAt time.Time
 	ParentSession  string
 	SessionVersion int
 	ActiveLeafID   string
 	FilePath       string
 	SHA256         string
 	IncompleteTail bool
+	IsSubagent     bool
+	NoWorkspace    bool
 }
 
 type staticScan struct {

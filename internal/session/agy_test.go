@@ -127,15 +127,19 @@ func TestAgyTranscriptAndMetadata(t *testing.T) {
 	}
 }
 
-// TestAgySubagentAndCompactFallback verifies subagent SYSTEM_MESSAGE turns,
-// parent CWD inheritance, compact transcript fallback with truncation flags,
-// empty brain directories, and resilience to missing/corrupt metadata DBs.
+// TestAgySubagentExclusionAndCompactFallback verifies that agy subagents (both
+// DB-linked and SYSTEM_MESSAGE-led transcripts) are excluded from catalog
+// discovery and ID lookup, while compact transcript fallback, empty brain dirs,
+// and corrupt metadata DB resilience continue to work.
 //
-//nolint:gocognit // Exercises fallback and subagent normalization behaviors together.
-func TestAgySubagentAndCompactFallback(t *testing.T) {
+//nolint:gocognit // Exercises exclusion, fallback, and resilience behaviors together.
+func TestAgySubagentExclusionAndCompactFallback(t *testing.T) {
+	t.Parallel()
+
 	appDir := t.TempDir()
 	parentID := "parent-0001"
 	childID := "child-0001"
+	orphanSubagentID := "orphan-subagent-0001"
 	writeAgySummariesDB(t, appDir, []agySummaryRow{
 		{id: parentID, title: "Parent coordinator", workspaceURIs: `["file:///work/toolkit"]`},
 		{id: childID, title: "Worker analysis", workspaceURIs: `[]`, parentID: parentID},
@@ -145,20 +149,48 @@ func TestAgySubagentAndCompactFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	subagentRecords := []string{
-		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-02T16:00:00Z","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n<SYSTEM_MESSAGE>\nInspect adapter boundaries.\n</SYSTEM_MESSAGE>"}`,
+	parentRecords := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-02T16:00:00Z","content":"<USER_REQUEST>\nInspect adapter boundaries.\n</USER_REQUEST>"}`,
 		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-02T16:00:01Z","model":"gemini-test","tool_calls":[{"name":"read_file","args":{"Path":"adapter.go"}}]}`,
 		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-02T16:00:02Z","content":"truncated snippet","truncated_fields":["content"]}`,
 		`{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-02T16:00:03Z","model":"gemini-test","content":"Boundary looks clean."}`,
 	}
-	compactPath := writeAgyTranscript(t, appDir, childID, agyCompactTranscript, strings.Join(subagentRecords, "\n")+"\n")
+	subagentRecords := []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-02T16:00:00Z","content":"<SYSTEM_MESSAGE>\nWorker task.\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-02T16:00:01Z","model":"gemini-test","content":"Worker reply."}`,
+	}
+	compactPath := writeAgyTranscript(t, appDir, parentID, agyCompactTranscript, strings.Join(parentRecords, "\n")+"\n")
+	writeAgyTranscript(t, appDir, childID, agyCompactTranscript, strings.Join(subagentRecords, "\n")+"\n")
+	writeAgyTranscript(t, appDir, orphanSubagentID, agyCompactTranscript, strings.Join(subagentRecords, "\n")+"\n")
 
 	catalog := NewCatalog(NewAgyAdapter(appDir))
-	detail, err := catalog.Get(t.Context(), childID)
+	listed, err := catalog.List(t.Context(), ListFilter{})
 	if err != nil {
-		t.Fatalf("Get(child) error = %v", err)
+		t.Fatalf("List() error = %v", err)
 	}
-	if detail.Summary.FilePath != compactPath || detail.Summary.CWD != "/work/toolkit" || detail.Summary.ParentSession != parentID {
+	if len(listed) != 1 || listed[0].ID != parentID {
+		t.Fatalf("List() = %+v, want only %s", listed, parentID)
+	}
+	if _, err := catalog.Get(t.Context(), childID); err == nil {
+		t.Fatal("expected child subagent ID lookup to fail")
+	}
+	if _, err := catalog.Get(t.Context(), orphanSubagentID); err == nil {
+		t.Fatal("expected SYSTEM_MESSAGE subagent ID lookup to fail")
+	}
+
+	searched, err := catalog.SearchAcross(t.Context(), ListFilter{}, SearchOptions{Query: "Worker", Limit: 10, ExcerptChars: 80})
+	if err != nil {
+		t.Fatalf("SearchAcross() error = %v", err)
+	}
+	if len(searched.Matches) != 0 || searched.Scope.SessionsSearched != 1 {
+		t.Fatalf("SearchAcross() = %+v, scope = %+v", searched, searched.Scope)
+	}
+
+	detail, err := catalog.Get(t.Context(), parentID)
+	if err != nil {
+		t.Fatalf("Get(parent) error = %v", err)
+	}
+	if detail.Summary.FilePath != compactPath || detail.Summary.CWD != "/work/toolkit" {
 		t.Fatalf("summary = %+v", detail.Summary)
 	}
 	if len(detail.Turns) != 1 || detail.Turns[0].User.Text != "Inspect adapter boundaries." {
@@ -168,25 +200,27 @@ func TestAgySubagentAndCompactFallback(t *testing.T) {
 		t.Fatalf("tool calls = %+v", detail.Turns[0].ToolCalls)
 	}
 
-	// Corrupt metadata DB must not prevent reading transcripts.
+	// Corrupt metadata DB must not prevent reading non-subagent transcripts.
 	writeFormatFile(t, filepath.Join(appDir, agySummariesDB), "not a sqlite db")
-	reloaded, err := catalog.Get(t.Context(), childID)
+	reloaded, err := catalog.Get(t.Context(), parentID)
 	if err != nil || len(reloaded.Turns) != 1 || reloaded.Summary.CWD != "" {
 		t.Fatalf("corrupt-db Get() = %+v, %v", reloaded, err)
 	}
 }
 
-// TestAgyCompactTruncationAndSubagentNotifications verifies that compact
+// TestAgyCompactTruncationAndSystemNotifications verifies that compact
 // transcript truncation flags propagate to user, assistant, tool-argument, and
 // tool-result items (ignoring thinking-only truncation), and that mid-run
-// SYSTEM_MESSAGE notifications in subagent sessions do not start new turns.
+// SYSTEM_MESSAGE notifications do not start new turns.
 //
 //nolint:gocognit // Exercises truncation propagation and turn grouping together.
-func TestAgyCompactTruncationAndSubagentNotifications(t *testing.T) {
+func TestAgyCompactTruncationAndSystemNotifications(t *testing.T) {
+	t.Parallel()
+
 	appDir := t.TempDir()
-	sessionID := "subagent-trunc-0001"
+	sessionID := "compact-trunc-0001"
 	records := []string{
-		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-02T16:00:00Z","content":"<SYSTEM_MESSAGE>\nInvestigate the issue.\n</SYSTEM_MESSAGE>","truncated_fields":["content"]}`,
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-02T16:00:00Z","content":"<USER_REQUEST>\nInvestigate the issue.\n</USER_REQUEST>","truncated_fields":["content"]}`,
 		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-02T16:00:01Z","model":"gemini-test","thinking":"clipped thinking","content":"Starting check.","tool_calls":[{"name":"run_command","args":{"CommandLine":"partial command"}}],"truncated_fields":["thinking","tool_calls"]}`,
 		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"RUNNING","created_at":"2026-12-02T16:00:02Z","content":"Tool is running as a background task with task id: task-1"}`,
 		`{"step_index":3,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-02T16:00:03Z","content":"<SYSTEM_MESSAGE>\nBackground task task-1 finished.\n</SYSTEM_MESSAGE>"}`,
@@ -251,6 +285,39 @@ func TestAgyCompactTruncationAndSubagentNotifications(t *testing.T) {
 	})
 	if err != nil || !readArgs.SourceTruncated {
 		t.Fatalf("ReadItem(arguments) = %+v, %v", readArgs, err)
+	}
+}
+
+// TestAgyNoWorkspaceClassifiedAsNotRepository verifies that agy sessions in
+// conversation_summaries.db with empty workspace_uris are excluded as
+// non-repository rather than reported as unresolved, while sessions without DB
+// metadata remain unresolved.
+func TestAgyNoWorkspaceClassifiedAsNotRepository(t *testing.T) {
+	t.Parallel()
+
+	repoDir, _, _ := scopeRepositories(t)
+	appDir := t.TempDir()
+	writeAgySummariesDB(t, appDir, []agySummaryRow{
+		{id: "in-repo", title: "In repo", workspaceURIs: `["file://` + filepath.ToSlash(repoDir) + `"]`},
+		{id: "no-ws", title: "Global chat", workspaceURIs: `[]`},
+	})
+	step := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-02T16:00:00Z","content":"<USER_REQUEST>\nneedle\n</USER_REQUEST>"}` + "\n"
+	writeAgyTranscript(t, appDir, "in-repo", agyFullTranscript, step)
+	writeAgyTranscript(t, appDir, "no-ws", agyFullTranscript, step)
+	writeAgyTranscript(t, appDir, "orphan-no-db", agyFullTranscript, step)
+
+	catalog := NewCatalog(NewAgyAdapter(appDir))
+	result, err := catalog.SearchAcross(t.Context(), ListFilter{Repository: repoDir}, SearchOptions{
+		Query: "needle", Limit: 10, ExcerptChars: 80,
+	})
+	if err != nil {
+		t.Fatalf("SearchAcross() error = %v", err)
+	}
+	if result.Scope.SessionsSearched != 1 || result.Scope.ExcludedNonRepository != 1 || result.Scope.UnresolvedRepository != 1 {
+		t.Fatalf("scope = %+v, want searched=1 excluded_non_repo=1 unresolved=1", result.Scope)
+	}
+	if len(result.Matches) != 1 || result.Matches[0].SessionID != "in-repo" {
+		t.Fatalf("matches = %+v, want only in-repo", result.Matches)
 	}
 }
 

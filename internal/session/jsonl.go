@@ -11,12 +11,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"time"
 )
 
 const (
 	jsonlExt            = ".jsonl"
 	jsonlHeaderInitSize = 16 * 1024
 	jsonlScanInitSize   = 64 * 1024
+	jsonlTailPeekBytes  = 64 * 1024
 	jsonlMaxLineSize    = 64 * 1024 * 1024
 )
 
@@ -98,6 +101,61 @@ func scanLiveJSONL(
 func incompleteJSON(data []byte) bool {
 	var value json.RawMessage
 	return errors.Is(json.NewDecoder(bytes.NewReader(data)).Decode(&value), io.ErrUnexpectedEOF)
+}
+
+// readLastJSONLTimestamp inspects up to the final jsonlTailPeekBytes of path
+// and returns the last parseable JSONL record timestamp in that tail window.
+// It returns ok=false on error or when no timestamp is found so callers fall
+// back conservatively to full parsing.
+func readLastJSONLTimestamp(path string) (time.Time, bool) {
+	file, err := os.Open(path) //nolint:gosec // User-owned local transcript path.
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err := file.Stat()
+	if err != nil || info.Size() <= 0 {
+		return time.Time{}, false
+	}
+	offset := max(int64(0), info.Size()-jsonlTailPeekBytes)
+	size := int(info.Size() - offset)
+	buf := make([]byte, size)
+	n, err := file.ReadAt(buf, offset)
+	if n == 0 || (err != nil && !errors.Is(err, io.EOF)) {
+		return time.Time{}, false
+	}
+	lines := bytes.Split(buf[:n], []byte{'\n'})
+	if offset > 0 && len(lines) > 0 {
+		lines = lines[1:]
+	}
+	for _, line := range slices.Backward(lines) {
+		if ts, ok := parseJSONLTimestampLine(line); ok {
+			return ts, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func parseJSONLTimestampLine(line []byte) (time.Time, bool) {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) == 0 {
+		return time.Time{}, false
+	}
+	var record struct {
+		Timestamp string `json:"timestamp"`
+		CreatedAt string `json:"created_at"`
+	}
+	if err := json.Unmarshal(trimmed, &record); err != nil {
+		return time.Time{}, false
+	}
+	if ts, err := parseTimestamp(record.Timestamp); err == nil {
+		return ts, true
+	}
+	if ts, err := parseTimestamp(record.CreatedAt); err == nil {
+		return ts, true
+	}
+	return time.Time{}, false
 }
 
 // reconstructActiveBranch walks parent links from the latest entry back to the
