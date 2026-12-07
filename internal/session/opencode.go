@@ -103,12 +103,30 @@ func openReadOnlySQLite(ctx context.Context, path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	uri := url.URL{Scheme: "file", Path: absolute, RawQuery: "mode=ro"}
+	db, err := openAndProbeSQLite(ctx, absolute, "mode=ro")
+	if err == nil {
+		return db, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	// Read-only container mounts cannot create or mmap a WAL -shm file, so fall
+	// back to immutable=1 when the regular mode=ro open fails.
+	immutableDB, immutableErr := openAndProbeSQLite(ctx, absolute, "mode=ro&immutable=1")
+	if immutableErr == nil {
+		return immutableDB, nil
+	}
+	return nil, err
+}
+
+func openAndProbeSQLite(ctx context.Context, absolute, rawQuery string) (*sql.DB, error) {
+	uri := url.URL{Scheme: "file", Path: absolute, RawQuery: rawQuery}
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, err
 	}
-	if err := db.PingContext(ctx); err != nil {
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&count); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

@@ -330,3 +330,115 @@ func writeAgyTranscript(t *testing.T, appDir, sessionID, filename, content strin
 	writeFormatFile(t, path, content)
 	return path
 }
+
+// TestAgyAdapterMultipleDirs verifies that NewAgyAdapter scans separated roots
+// in order, ignores missing roots, and lets earlier roots win on ID conflicts.
+func TestAgyAdapterMultipleDirs(t *testing.T) {
+	t.Parallel()
+
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+
+	writeAgySummariesDB(t, dir1, []agySummaryRow{
+		{id: "shared-id", title: "From First Root", workspaceURIs: `["file:///work/first"]`},
+		{id: "only-first", title: "First Session", workspaceURIs: `["file:///work/one"]`},
+	})
+	writeAgySummariesDB(t, dir2, []agySummaryRow{
+		{id: "shared-id", title: "From Second Root", workspaceURIs: `["file:///work/second"]`},
+		{id: "only-second", title: "Second Session", workspaceURIs: `["file:///work/two"]`},
+	})
+
+	step := func(ts, text string) string {
+		return `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"` + ts + `","content":"<USER_REQUEST>\n` + text + `\n</USER_REQUEST>"}` + "\n"
+	}
+	writeAgyTranscript(t, dir1, "shared-id", agyFullTranscript, step("2026-12-07T10:00:00Z", "shared from first"))
+	writeAgyTranscript(t, dir1, "only-first", agyFullTranscript, step("2026-12-07T10:01:00Z", "first root session"))
+	writeAgyTranscript(t, dir2, "shared-id", agyFullTranscript, step("2026-12-07T10:02:00Z", "shared from second"))
+	writeAgyTranscript(t, dir2, "only-second", agyFullTranscript, step("2026-12-07T10:03:00Z", "second root session"))
+
+	joined := strings.Join([]string{dir1, missingDir, dir2}, string(os.PathListSeparator))
+	catalog := NewCatalog(NewAgyAdapter(joined))
+	listed, err := catalog.List(t.Context(), ListFilter{Agent: agyAgent})
+	if err != nil {
+		t.Fatalf("List() failed: %v", err)
+	}
+	if len(listed) != 3 {
+		t.Fatalf("List() returned %d sessions, want 3: %#v", len(listed), listed)
+	}
+	byID := make(map[string]Summary, len(listed))
+	for _, s := range listed {
+		byID[s.ID] = s
+	}
+	if byID["shared-id"].Name != "From First Root" {
+		t.Errorf("shared-id Name = %q, want From First Root", byID["shared-id"].Name)
+	}
+	if byID["only-first"].Name != "First Session" {
+		t.Errorf("only-first Name = %q, want First Session", byID["only-first"].Name)
+	}
+	if byID["only-second"].Name != "Second Session" {
+		t.Errorf("only-second Name = %q, want Second Session", byID["only-second"].Name)
+	}
+}
+
+// TestLoadAgyMetadataReadOnlyWALDir checks metadata loading from a WAL-mode
+// DB inside a read-only directory where no -shm file can be created.
+func TestLoadAgyMetadataReadOnlyWALDir(t *testing.T) {
+	t.Parallel()
+
+	appDir := t.TempDir()
+	dbPath := filepath.Join(appDir, agySummariesDB)
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id TEXT PRIMARY KEY,
+		title TEXT NOT NULL DEFAULT '',
+		workspace_uris TEXT NOT NULL DEFAULT '[]',
+		parent_conversation_id TEXT NOT NULL DEFAULT ''
+	)`); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO conversation_summaries (conversation_id, title, workspace_uris) VALUES (?, ?, ?)`,
+		"wal-ro-id", "WAL Session Title", `["file:///work/providertest"]`,
+	); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = os.Remove(dbPath + "-wal")
+	_ = os.Remove(dbPath + "-shm")
+	if err := os.Chmod(dbPath, 0o444); err != nil { // #nosec G302 -- simulate read-only mount
+		t.Fatal(err)
+	}
+	if err := os.Chmod(appDir, 0o555); err != nil { // #nosec G302 -- simulate read-only mount
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(appDir, 0o700) // #nosec G302 -- restore writable temp dir for cleanup
+		_ = os.Chmod(dbPath, 0o600) // #nosec G302 -- restore writable temp file for cleanup
+	})
+
+	meta, err := loadAgyMetadata(t.Context(), dbPath)
+	if err != nil {
+		t.Fatalf("loadAgyMetadata() failed: %v", err)
+	}
+	got := meta["wal-ro-id"]
+	if got.title != "WAL Session Title" || got.cwd != "/work/providertest" {
+		t.Fatalf("got metadata %+v, want title=%q cwd=%q", got, "WAL Session Title", "/work/providertest")
+	}
+}

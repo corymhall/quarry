@@ -35,7 +35,7 @@ Default locations and overrides:
 | Pi | `~/.pi/agent/sessions` | `QUARRY_PI_SESSIONS_DIR` |
 | Codex | `$CODEX_HOME/sessions` and `$CODEX_HOME/archived_sessions`, with `~/.codex` as the default home | `QUARRY_CODEX_DIR` |
 | OpenCode v2 | `$XDG_DATA_HOME/opencode/opencode.db`, with `~/.local/share` as the default data home | `QUARRY_OPENCODE_DB` |
-| agy | `~/.gemini/antigravity-cli` (`brain/<id>/.system_generated/logs/` and `conversation_summaries.db`) | `QUARRY_AGY_DIR` |
+| agy | `~/.gemini/antigravity-cli` (`brain/<id>/.system_generated/logs/` and `conversation_summaries.db`) | `QUARRY_AGY_DIR` (supports `:`-separated directories) |
 
 Overrides change only the named source. For a frozen Pi corpus, select Pi explicitly.
 

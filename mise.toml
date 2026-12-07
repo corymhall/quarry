@@ -17,4 +17,5 @@ run = "go build -o bin/quarry ."
 depends = ["build"]
 run = """
 install -m 0755 bin/quarry "$HOME/.local/bin/quarry"
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/quarry-linux-arm64 .
 """

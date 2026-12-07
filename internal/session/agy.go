@@ -16,6 +16,7 @@ import (
 
 const (
 	// AgyDirEnv overrides the default Antigravity CLI (agy) data directory.
+	// Multiple roots may be separated by [os.PathListSeparator].
 	AgyDirEnv = "QUARRY_AGY_DIR"
 
 	agyAgent             = "agy"
@@ -46,20 +47,35 @@ func NewAgyAdapter(dir string) *AgyAdapter {
 // Name returns the canonical agent identifier for agy.
 func (adapter *AgyAdapter) Name() string { return agyAgent }
 
-// OpenScan discovers agy transcripts under brain/<id>/.system_generated/logs/.
+// OpenScan discovers agy transcripts under brain/<id>/.system_generated/logs/
+// across [os.PathListSeparator]-delimited directories in adapter.Dir.
 func (adapter *AgyAdapter) OpenScan(ctx context.Context) (SessionScan, error) {
-	if adapter.Dir == "" {
+	roots := agyDirs(adapter.Dir)
+	if len(roots) == 0 {
 		return staticScan{}, nil
 	}
-	brainDir := filepath.Join(adapter.Dir, "brain")
+	seen := make(map[string]struct{})
+	var entries []SessionEntry
+	for _, root := range roots {
+		rootEntries, err := scanAgyRoot(ctx, root, seen)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, rootEntries...)
+	}
+	return staticScan{entries: entries}, nil
+}
+
+func scanAgyRoot(ctx context.Context, root string, seen map[string]struct{}) ([]SessionEntry, error) {
+	brainDir := filepath.Join(root, "brain")
 	dirEntries, err := os.ReadDir(brainDir)
 	if errors.Is(err, os.ErrNotExist) {
-		return staticScan{}, nil
+		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scan agy sessions: %w", err)
 	}
-	metadata, err := loadAgyMetadata(ctx, filepath.Join(adapter.Dir, agySummariesDB))
+	metadata, err := loadAgyMetadata(ctx, filepath.Join(root, agySummariesDB))
 	if err != nil {
 		return nil, err
 	}
@@ -72,13 +88,38 @@ func (adapter *AgyAdapter) OpenScan(ctx context.Context) (SessionScan, error) {
 			continue
 		}
 		id := dirEntry.Name()
+		if _, exists := seen[id]; exists {
+			continue
+		}
 		path := agyTranscriptPath(filepath.Join(brainDir, id))
 		if path == "" {
 			continue
 		}
+		seen[id] = struct{}{}
 		entries = append(entries, agySessionEntry{id: id, path: path, meta: metadata[id]})
 	}
-	return staticScan{entries: entries}, nil
+	return entries, nil
+}
+
+func agyDirs(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var dirs []string
+	for _, part := range filepath.SplitList(raw) {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		cleaned := filepath.Clean(trimmed)
+		if _, exists := seen[cleaned]; exists {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		dirs = append(dirs, cleaned)
+	}
+	return dirs
 }
 
 // ReadReference parses a direct agy transcript JSONL file path.
