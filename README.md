@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.jpg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.jpg">
+    <img alt="Quarry — Local-first CLI for mining coding-agent sessions" src="assets/banner-dark.jpg" width="100%">
+  </picture>
+</p>
+
 # Quarry
 
 Quarry is a local-first CLI for mining and inspecting saved coding-agent sessions across Pi, Codex, OpenCode v2, and Antigravity CLI (`agy`). It supports repository-scoped discovery, literal cross-session search, deterministic item listing, bounded turn views, and paginated exact-item reads.
